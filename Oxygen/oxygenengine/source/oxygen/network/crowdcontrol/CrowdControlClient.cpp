@@ -15,7 +15,9 @@
 #include "oxygen/simulation/Simulation.h"
 
 #include <lemon/program/ModuleBindingsBuilder.h>
-
+#ifdef __EMSCRIPTEN__
+#include <emscripten/emscripten.h>
+#endif
 
 // Functionality kindly provided by CodenameGamma, thanks!
 class ProfanityChecker
@@ -176,7 +178,18 @@ void CrowdControlClient::updateConnection(float timeElapsed)
 		}
 	}
 #endif
-
+{
+	std::deque<Request> pending;
+{
+	std::lock_guard<std::mutex> lock(mExternalQueueMutex);
+	pending.swap(mExternalQueue);
+}
+	for (const Request& req : pending)
+		{
+			triggerEffect(req);
+		}
+}
+	
 	if (!mSetupDone)
 		return;
 
@@ -269,3 +282,27 @@ void CrowdControlClient::triggerEffect(const Request& request)
 	execData.mParams.mParams.emplace_back(lemon::PredefinedDataTypes::STRING, runtime.getInternalLemonRuntime().addString(request.mViewer));
 	codeExec.executeScriptFunction("CrowdControl.triggerEffect", false, &execData);
 }
+void CrowdControlClient::enqueueExternalEffect(uint32 id, const std::string& code, int32 quantity, int32 duration, const std::string& viewer)
+{
+	Request req;
+req.mId = (int)id;
+req.mType = RequestType::START;
+req.mCode = code;
+req.mQuantity = quantity;
+req.mDuration = duration;
+req.mViewer = viewer;
+    std::lock_guard<std::mutex> lock(mExternalQueueMutex);
+mExternalQueue.push_back(std::move(req));
+}
+#ifdef __EMSCRIPTEN__
+extern "C" {
+EMSCRIPTEN_KEEPALIVE
+void s3air_trigger_gift_effect(uint32_t id, const char* code, int32_t quantity, int32_t duration, const char* viewer)
+{
+	    if (CrowdControlClient::hasInstance())
+{
+CrowdControlClient::instance().enqueueExternalEffect(id, code ? code : "", quantity, duration, viewer ? viewer : "Viewer");
+}
+}
+}
+#endif
