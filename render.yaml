@@ -1,0 +1,15 @@
+services:
+  - type: web
+    name: sonic3air-tiktok-live
+    runtime: node
+    plan: free
+    branch: tiktok-live-integration
+    rootDir: tiktok-live-server
+    buildCommand: npm install && bash fetch-wasm-dist.sh
+    startCommand: npm start
+    healthCheckPath: /health
+    envVars:
+      - key: TIKTOK_USERNAME
+        sync: false
+      - key: ALLOW_TEST_GIFT
+        value: "true"
