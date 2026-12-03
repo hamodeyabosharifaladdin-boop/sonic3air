@@ -11,6 +11,8 @@
 #include "oxygen_netcore/network/Sockets.h"
 
 #include <lemon/program/StringRef.h>
+#include <deque>
+#include <mutex>
 
 namespace lemon
 {
@@ -28,6 +30,7 @@ public:
 	void updateConnection(float timeElapsed);
 
 	void sendResponse(uint32 id, uint8 status, lemon::StringRef message);
+    void enqueueExternalEffect(uint32 id, const std::string& code, int32 quantity, int32 duration, const std::string& viewer);
 
 	void registerScriptBindings(lemon::ModuleBindingsBuilder& builder);
 
@@ -50,7 +53,7 @@ private:
 
 	enum class RequestType
 	{
-		TEST		= 0x00,		// Respond as with a normal request but don’t actually activate the effect
+		TEST		= 0x00,		// Respond as with a normal request but donâ€™t actually activate the effect
 		START		= 0x01,		// A standard effect request. A response (see above) is always required
 		STOP		= 0x02,		// A request to stop all instances of the requested effect code
 		PLAYER_INFO	= 0xe0,		// RESERVED This field will appear in a future release. Request information about the player
@@ -76,5 +79,7 @@ private:
 
 private:
 	bool mSetupDone = false;
-	TCPSocket mSocket;
+	TCPSocket mSocket; 
+std::deque<Request> mExternalQueue;
+std::mutex mExternalQueueMutex;
 };
