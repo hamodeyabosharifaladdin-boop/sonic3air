@@ -1,0 +1,58 @@
+name: Build Sonic 3 AIR WebAssembly
+
+on:
+  push:
+    branches:
+      - tiktok-live-integration
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build-wasm:
+    runs-on: ubuntu-latest
+    container:
+      image: emscripten/emsdk:4.0.23
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Configure and build Sonic3AIR with Emscripten
+        run: |
+          mkdir -p Oxygen/sonic3air/build/_emscripten/build
+          cd Oxygen/sonic3air/build/_emscripten/build
+          emcmake cmake -DCMAKE_BUILD_TYPE=Release ..
+          emmake cmake --build . -j$(nproc)
+
+      - name: Package game data for WebAssembly
+        run: |
+          cd Oxygen/sonic3air
+          python3 /emsdk/upstream/emscripten/tools/file_packager.py \
+            build/_emscripten/dist/sonic3air.data \
+            --js-output=build/_emscripten/dist/loader.js \
+            --preload config.json@/sonic3air/config.json \
+            scripts@/sonic3air/scripts \
+            data@/sonic3air/data \
+            ../oxygenengine/data@/sonic3air/data \
+            oxygenproject.json@/sonic3air/oxygenproject.json \
+            --use-preload-cache
+
+      - name: Upload WebAssembly build artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: sonic3air-wasm-dist
+          path: Oxygen/sonic3air/build/_emscripten/dist/
+
+      - name: Publish rolling release for Render deployment
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: web-build-latest
+          name: Sonic 3 AIR WebAssembly Latest Build
+          prerelease: true
+          make_latest: false
+          files: |
+            Oxygen/sonic3air/build/_emscripten/dist/sonic3air_web.js
+            Oxygen/sonic3air/build/_emscripten/dist/sonic3air_web.wasm
+            Oxygen/sonic3air/build/_emscripten/dist/sonic3air.data
+            Oxygen/sonic3air/build/_emscripten/dist/loader.js
