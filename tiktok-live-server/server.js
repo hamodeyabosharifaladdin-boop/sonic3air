@@ -9,7 +9,7 @@ const { mapTikTokGiftToEffect } = require('./gift-mapper');
 const PORT = Number(process.env.PORT || 3000);
 const RAW_USERNAME = (process.env.TIKTOK_USERNAME || '').trim().replace(/^@+/, '');
 const ALLOW_TEST_GIFT = process.env.ALLOW_TEST_GIFT !== 'false';
-const DIST_DIR = process.env.STATIC_DIR ? path.resolve(process.env.STATIC_DIR) : path.resolve(__dirname, '..', 'Oxygen', 'sonic3air', 'build', '_emscripten', 'dist');
+const DIST_DIR = process.env.STATIC_DIR ? path.resolve(process.env.STATIC_DIR) : path.join(__dirname, 'dist');
 
 const app = express();
 app.use(express.json());
