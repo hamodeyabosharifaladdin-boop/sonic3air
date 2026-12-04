@@ -1,11 +1,14 @@
 // TikTok LIVE external gift effects via CrowdControl bridge
-void CrowdControl.triggerEffect(u32 id, string code, s32 quantity, s32 duration, string viewer)
+// Standalone file - does not modify original Sonic gameplay or save files.
+
+function void CrowdControl.triggerEffect(u32 id, string code, s32 quantity, s32 duration, string viewer)
 {
-	if (global.game_mode != 0x0c)
+	if ((global.game_mode & 0x7f) != 0x0c)
 	{
 		CrowdControl.sendResponse(id, 0x03, "Not in level")
 		return
 	}
+
 	if (code == "rose")
 	{
 		s32 count = (quantity > 0) ? (quantity * 10) : 10
@@ -17,5 +20,6 @@ void CrowdControl.triggerEffect(u32 id, string code, s32 quantity, s32 duration,
 		CrowdControl.sendResponse(id, 0x00, "Rose: Rings added")
 		return
 	}
+
 	CrowdControl.sendResponse(id, 0x01, "Unknown effect")
 }
