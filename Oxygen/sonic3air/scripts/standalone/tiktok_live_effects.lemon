@@ -12,14 +12,12 @@ function void CrowdControl.triggerEffect(u32 id, string code, s32 quantity, s32 
 	if (code == "rose")
 	{
 		s32 count = (quantity > 0) ? (quantity * 10) : 10
-		for (s32 i = 0; i < count; ++i)
-		{
-			if (ring_counter < 999)
-				CollectRing()
-		}
+		ring_counter = min(ring_counter + count, 999)
+		hud.dirty.rings = 0x01
+		playSound(SFX_RING)
 		CrowdControl.sendResponse(id, 0x00, "Rose: Rings added")
 		return
 	}
 
-	CrowdControl.sendResponse(id, 0x01, "Unknown effect")
+	base.CrowdControl.triggerEffect(id, code, quantity, duration, viewer)
 }
