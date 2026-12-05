@@ -25,8 +25,13 @@
   function triggerInWasm(msg) {
     if (window.Module && typeof window.Module.ccall === 'function') {
       try {
-        window.Module.ccall('s3air_trigger_gift_effect', null, ['number', 'string', 'number', 'number', 'string'], [(Date.now() >>> 0), String(msg.code || ''), Number(msg.quantity || 1), 0, String(msg.viewer || 'Viewer')]);
-        label.textContent = '🌹 ' + (msg.viewer || 'Viewer') + ' (+' + ((msg.quantity || 1) * 10) + ' rings)';
+        var res = window.Module.ccall(
+          's3air_trigger_gift_effect',
+          'number',
+          ['number', 'string', 'number', 'number', 'string'],
+          [(Date.now() >>> 0), String(msg.code || ''), Number(msg.quantity || 1), 0, String(msg.viewer || 'Viewer')]
+        );
+        label.textContent = '🌹 ' + (msg.viewer || 'Viewer') + ' (+' + ((msg.quantity || 1) * 10) + ' rings) [res=' + res + ']';
       } catch (e) {
         console.warn('[TikTok Bridge] WASM call failed:', e);
       }
