@@ -297,27 +297,31 @@ mExternalQueue.push_back(std::move(req));
 #ifdef __EMSCRIPTEN__
 #include "oxygen/simulation/EmulatorInterface.h"
 extern "C" {
+// Diagnostic return value: >= 0 new ring count, -1 no emulator, -2 not "rose" (queued for scripts), <= -100 wrong game mode (-(mode + 100))
 EMSCRIPTEN_KEEPALIVE
-void s3air_trigger_gift_effect(uint32_t id, const char* code, int32_t quantity, int32_t duration, const char* viewer)
+int32_t s3air_trigger_gift_effect(uint32_t id, const char* code, int32_t quantity, int32_t duration, const char* viewer)
 {
     const std::string effectCode = code ? code : "";
-    if (effectCode == "rose" && EmulatorInterface::hasInstance())
+    if (effectCode != "rose")
     {
-        EmulatorInterface& emu = EmulatorInterface::instance();
-        if ((emu.readMemory8(0xfffff600) & 0x7f) == 0x0c)
-        {
-            int32_t add = (quantity > 0) ? (quantity * 10) : 10;
-            uint16_t current = emu.readMemory16(0xfffffe20);
-            uint16_t next = (current + add > 999) ? 999 : (uint16_t)(current + add);
-            emu.writeMemory16(0xfffffe20, next);
-            emu.writeMemory8(0xfffffe1d, 1);
-            return;
-        }
+        if (CrowdControlClient::hasInstance())
+            CrowdControlClient::instance().enqueueExternalEffect(id, effectCode, quantity, duration, viewer ? viewer : "Viewer");
+        return -2;
     }
-    if (CrowdControlClient::hasInstance())
-    {
-        CrowdControlClient::instance().enqueueExternalEffect(id, effectCode, quantity, duration, viewer ? viewer : "Viewer");
-    }
+    if (!EmulatorInterface::hasInstance())
+        return -1;
+
+    EmulatorInterface& emu = EmulatorInterface::instance();
+    uint8_t mode = emu.readMemory8(0xfffff600);
+    if ((mode & 0x7f) != 0x0c)
+        return -(int32_t)(mode + 100);
+
+    int32_t add = (quantity > 0) ? (quantity * 10) : 10;
+    uint16_t current = emu.readMemory16(0xfffffe20);
+    uint16_t next = (current + add > 999) ? 999 : (uint16_t)(current + add);
+    emu.writeMemory16(0xfffffe20, next);
+    emu.writeMemory8(0xfffffe1d, 1);
+    return (int32_t)next;
 }
 }
 #endif
