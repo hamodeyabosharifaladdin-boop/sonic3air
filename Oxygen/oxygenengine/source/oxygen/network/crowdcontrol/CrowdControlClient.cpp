@@ -17,6 +17,7 @@
 #include <lemon/program/ModuleBindingsBuilder.h>
 #ifdef __EMSCRIPTEN__
 #include <emscripten/emscripten.h>
+#include "oxygen/simulation/EmulatorInterface.h"
 #endif
 
 // Functionality kindly provided by CodenameGamma, thanks!
@@ -135,6 +136,155 @@ private:
 
 
 
+#ifdef __EMSCRIPTEN__
+// TikTok gift effects, applied directly to RAM (addresses and values taken from the lemon scripts)
+namespace tiktokgifts
+{
+	constexpr uint32 PLAYER = 0xffffb000;
+	constexpr int TIMED_FRAMES = 30 * 60;		// 30 seconds of game frames
+	int sInvincibleFrames = 0;
+	int sSpeedFrames = 0;
+	uint16 sLastFrameCounter = 0;
+
+	bool isInLevel(EmulatorInterface& emu)
+	{
+		return (emu.readMemory8(0xfffff600) & 0x7f) == 0x0c;
+	}
+
+	// The game decrements these countdowns once every 8 frames
+	uint8 countdownFor(int frames)
+	{
+		return (frames > 0) ? (uint8)((frames + 7) / 8 + 1) : 1;		// 1 lets the game remove the effect itself
+	}
+
+	void keepInvincibility(EmulatorInterface& emu)
+	{
+		if (emu.readMemory8(0xfffffe19) != 0 || emu.readMemory8(0xfffff667) != 0)	// Leave Super forms alone
+			return;
+
+		emu.writeMemory8(PLAYER + 0x2b, emu.readMemory8(PLAYER + 0x2b) | 0x02);
+		emu.writeMemory8(PLAYER + 0x35, countdownFor(sInvincibleFrames));
+		if (emu.readMemory32(0xffffcd7c) == 0)
+		{
+			emu.writeMemory32(0xffffcd7c, 0x0187f0);		// Invincibility.Init (stars)
+			emu.writeMemory16(0xffffcd7c + 0x42, (uint16)PLAYER);
+		}
+	}
+
+	void raise(EmulatorInterface& emu, uint32 address, uint16 value)
+	{
+		if (emu.readMemory16(address) < value)
+			emu.writeMemory16(address, value);
+	}
+
+	void keepSpeedShoes(EmulatorInterface& emu)
+	{
+		emu.writeMemory8(PLAYER + 0x2b, emu.readMemory8(PLAYER + 0x2b) | 0x04);
+		emu.writeMemory8(PLAYER + 0x36, countdownFor(sSpeedFrames));
+
+		const bool underwater = (emu.readMemory8(PLAYER + 0x2a) & 0x40) != 0;
+		const uint32 caps = (emu.readMemory8(PLAYER + 0x38) == 1) ? 0xfffffec0 : 0xfffff760;	// Tails has his own
+		raise(emu, caps,     underwater ? 0x600 : 0xc00);
+		raise(emu, caps + 2, underwater ? 0x0c  : 0x18);
+		raise(emu, caps + 4, underwater ? 0x40  : 0x80);
+	}
+
+	void update()
+	{
+		if ((sInvincibleFrames <= 0 && sSpeedFrames <= 0) || !EmulatorInterface::hasInstance())
+			return;
+
+		EmulatorInterface& emu = EmulatorInterface::instance();
+		const uint8 mode = emu.readMemory8(0xfffff600) & 0x7f;
+		if (mode == 0x00 || mode == 0x04)		// Back at startup or title screen: drop running effects
+		{
+			sInvincibleFrames = 0;
+			sSpeedFrames = 0;
+			return;
+		}
+		if (mode != 0x0c)
+			return;
+
+		// Count game frames, so that pausing the game also pauses the 30 seconds
+		const uint16 frameCounter = emu.readMemory16(0xfffffe04);
+		int elapsed = (uint16)(frameCounter - sLastFrameCounter);
+		sLastFrameCounter = frameCounter;
+		if (elapsed == 0)
+			return;
+		if (elapsed > 10)		// Counter was reset by a level (re)start
+			elapsed = 1;
+
+		if (sInvincibleFrames > 0)
+		{
+			sInvincibleFrames -= elapsed;
+			keepInvincibility(emu);
+		}
+		if (sSpeedFrames > 0)
+		{
+			sSpeedFrames -= elapsed;
+			keepSpeedShoes(emu);
+		}
+	}
+
+	void addRings(EmulatorInterface& emu, int amount)
+	{
+		const int next = std::min<int>(emu.readMemory16(0xfffffe20) + amount, 999);
+		emu.writeMemory16(0xfffffe20, (uint16)next);
+		emu.writeMemory8(0xfffffe1d, emu.readMemory8(0xfffffe1d) | 0x81);	// Redraw all digits
+	}
+
+	void addLives(EmulatorInterface& emu, int amount)
+	{
+		emu.writeMemory8(0xfffffe12, (uint8)std::min<int>(emu.readMemory8(0xfffffe12) + amount, 99));
+		emu.writeMemory8(0xfffffe1c, emu.readMemory8(0xfffffe1c) + 1);
+	}
+
+	// type: 0 = classic, 0x10 = fire, 0x20 = lightning, 0x40 = bubble
+	void giveShield(EmulatorInterface& emu, uint8 type, uint32 initAddress)
+	{
+		emu.writeMemory8(PLAYER + 0x2b, (uint8)((emu.readMemory8(PLAYER + 0x2b) & ~0x71) | 0x01 | type));
+		emu.writeMemory32(0xffffcce8, initAddress);
+		emu.writeMemory16(0xffffcce8 + 0x42, (uint16)PLAYER);
+	}
+
+	void startInvincibility(EmulatorInterface& emu)
+	{
+		sInvincibleFrames = TIMED_FRAMES;
+		sLastFrameCounter = emu.readMemory16(0xfffffe04);
+		keepInvincibility(emu);
+	}
+
+	void startSpeedShoes(EmulatorInterface& emu)
+	{
+		sSpeedFrames = TIMED_FRAMES;
+		sLastFrameCounter = emu.readMemory16(0xfffffe04);
+		keepSpeedShoes(emu);
+	}
+
+	// Returns false for unknown codes
+	bool apply(EmulatorInterface& emu, const std::string& code, int count)
+	{
+		if (code == "rose")				{ addRings(emu, 10 * count); }
+		else if (code == "gg")			{ addRings(emu, 5 * count); }
+		else if (code == "ice_cream")	{ startSpeedShoes(emu); }
+		else if (code == "finger_heart"){ giveShield(emu, 0x00, 0x0194ce); }
+		else if (code == "panda")		{ addLives(emu, count); }
+		else if (code == "gamepad")		{ giveShield(emu, 0x20, 0x0196c2); }
+		else if (code == "doughnut")	{ addRings(emu, 50 * count); }
+		else if (code == "hat")			{ startInvincibility(emu); startSpeedShoes(emu); }
+		else if (code == "confetti")	{ addRings(emu, 100 * count); giveShield(emu, 0x10, 0x0195a6); }
+		else if (code == "sunglasses")	{ giveShield(emu, 0x40, 0x0198be); startInvincibility(emu); startSpeedShoes(emu); }
+		// Super transformation needs more than RAM flags, so rocket uses the invincibility fallback
+		else if (code == "rocket")		{ addRings(emu, 50 * count); startInvincibility(emu); }
+		else if (code == "galaxy")		{ addRings(emu, 999); addLives(emu, 5 * count); giveShield(emu, 0x20, 0x0196c2); startInvincibility(emu); startSpeedShoes(emu); }
+		else							{ return false; }
+		return true;
+	}
+}
+#endif
+
+
+
 bool CrowdControlClient::startConnection()
 {
 	if (mSetupDone)
@@ -166,6 +316,9 @@ void CrowdControlClient::stopConnection()
 
 void CrowdControlClient::updateConnection(float timeElapsed)
 {
+#ifdef __EMSCRIPTEN__
+	tiktokgifts::update();
+#endif
 #if 0
 	// Test for script function call if not connected to CC
 	{
@@ -295,33 +448,27 @@ req.mViewer = viewer;
 mExternalQueue.push_back(std::move(req));
 }
 #ifdef __EMSCRIPTEN__
-#include "oxygen/simulation/EmulatorInterface.h"
 extern "C" {
-// Diagnostic return value: >= 0 new ring count, -1 no emulator, -2 not "rose" (queued for scripts), <= -100 wrong game mode (-(mode + 100))
+// Return value: >= 0 ring count after the effect, -1 no emulator, -2 unknown code (queued for scripts), <= -100 not in a level (-(mode + 100))
 EMSCRIPTEN_KEEPALIVE
 int32_t s3air_trigger_gift_effect(uint32_t id, const char* code, int32_t quantity, int32_t duration, const char* viewer)
 {
     const std::string effectCode = code ? code : "";
-    if (effectCode != "rose")
+    if (!EmulatorInterface::hasInstance())
+        return -1;
+
+    EmulatorInterface& emu = EmulatorInterface::instance();
+    if (!tiktokgifts::isInLevel(emu))
+        return -(int32_t)(emu.readMemory8(0xfffff600) + 100);
+
+    const int count = std::max(1, std::min<int>(quantity, 999));
+    if (!tiktokgifts::apply(emu, effectCode, count))
     {
         if (CrowdControlClient::hasInstance())
             CrowdControlClient::instance().enqueueExternalEffect(id, effectCode, quantity, duration, viewer ? viewer : "Viewer");
         return -2;
     }
-    if (!EmulatorInterface::hasInstance())
-        return -1;
-
-    EmulatorInterface& emu = EmulatorInterface::instance();
-    uint8_t mode = emu.readMemory8(0xfffff600);
-    if ((mode & 0x7f) != 0x0c)
-        return -(int32_t)(mode + 100);
-
-    int32_t add = (quantity > 0) ? (quantity * 10) : 10;
-    uint16_t current = emu.readMemory16(0xfffffe20);
-    uint16_t next = (current + add > 999) ? 999 : (uint16_t)(current + add);
-    emu.writeMemory16(0xfffffe20, next);
-    emu.writeMemory8(0xfffffe1d, 1);
-    return (int32_t)next;
+    return (int32_t)emu.readMemory16(0xfffffe20);
 }
 }
 #endif
