@@ -1,6 +1,7 @@
 const http = require('http');
 const path = require('path');
 const fs = require('fs');
+const crypto = require('crypto');
 const { execFileSync } = require('child_process');
 const express = require('express');
 const { WebSocketServer } = require('ws');
@@ -12,13 +13,38 @@ const RAW_USERNAME = (process.env.TIKTOK_USERNAME || '').trim().replace(/^@+/, '
 const ALLOW_TEST_GIFT = process.env.ALLOW_TEST_GIFT !== 'false';
 const DIST_DIR = process.env.STATIC_DIR ? path.resolve(process.env.STATIC_DIR) : path.join(__dirname, 'dist');
 
+let distRefresh = 'skipped';
 // Refresh dist on every start: postinstall alone can be skipped when the host reuses a cached build.
 if (!process.env.STATIC_DIR) {
   try {
     execFileSync('bash', ['fetch-wasm-dist.sh'], { cwd: __dirname, stdio: 'inherit' });
+    distRefresh = 'ok';
   } catch (err) {
+    distRefresh = 'failed';
     console.error('[dist] Refresh failed, serving existing files:', err.message);
   }
+}
+
+// Short fingerprint of a served file, shown in /health to tell which version is live
+function fingerprint(name) {
+  try {
+    return crypto.createHash('sha256').update(fs.readFileSync(path.join(DIST_DIR, name))).digest('hex').slice(0, 12);
+  } catch (_err) {
+    return null;
+  }
+}
+const SERVED = {
+  commit: (process.env.RAILWAY_GIT_COMMIT_SHA || '').slice(0, 7) || null,
+  startedAt: new Date().toISOString(),
+  distRefresh,
+  bridge: fingerprint('tiktok-bridge.js'),
+  wasm: fingerprint('sonic3air_web.wasm')
+};
+console.log('[dist] Serving', JSON.stringify(SERVED));
+
+// Code and page files must never come from a browser or proxy cache
+function setNoStore(res, filePath) {
+  if (/\.(html|js|wasm)$/.test(filePath)) res.setHeader('Cache-Control', 'no-store');
 }
 
 const app = express();
@@ -28,6 +54,7 @@ express.static.mime.define({ 'application/wasm': ['wasm'] });
 if (fs.existsSync(DIST_DIR)) {
   app.use(express.static(DIST_DIR, {
     setHeaders: (res, filePath) => {
+      setNoStore(res, filePath);
       if (filePath.endsWith('.wasm')) res.setHeader('Content-Type', 'application/wasm');
     }
   }));
@@ -44,13 +71,16 @@ app.get('/health', (_req, res) => {
     wasmExists: fs.existsSync(path.join(DIST_DIR, 'sonic3air_web.wasm')),
     tiktokUsernameConfigured: Boolean(RAW_USERNAME),
     tiktokConnected,
-    wsClients: wss.clients.size
+    wsClients: wss.clients.size,
+    served: SERVED
   });
 });
 
 app.get('/play', (_req, res) => {
   const gameHtml = path.join(DIST_DIR, 'sonic3air_web.html');
-  if (fs.existsSync(gameHtml)) return res.sendFile(gameHtml);
+  if (fs.existsSync(gameHtml)) {
+    return res.sendFile(gameHtml, { cacheControl: false, headers: { 'Cache-Control': 'no-store' } });
+  }
   return res.status(404).send('sonic3air_web.html not found. Run build first.');
 });
 
