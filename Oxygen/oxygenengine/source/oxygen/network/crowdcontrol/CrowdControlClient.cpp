@@ -295,14 +295,29 @@ req.mViewer = viewer;
 mExternalQueue.push_back(std::move(req));
 }
 #ifdef __EMSCRIPTEN__
+#include "oxygen/simulation/EmulatorInterface.h"
 extern "C" {
 EMSCRIPTEN_KEEPALIVE
 void s3air_trigger_gift_effect(uint32_t id, const char* code, int32_t quantity, int32_t duration, const char* viewer)
 {
-	    if (CrowdControlClient::hasInstance())
-{
-CrowdControlClient::instance().enqueueExternalEffect(id, code ? code : "", quantity, duration, viewer ? viewer : "Viewer");
-}
+    const std::string effectCode = code ? code : "";
+    if (effectCode == "rose" && EmulatorInterface::hasInstance())
+    {
+        EmulatorInterface& emu = EmulatorInterface::instance();
+        if ((emu.readMemory8(0xfffff600) & 0x7f) == 0x0c)
+        {
+            int32_t add = (quantity > 0) ? (quantity * 10) : 10;
+            uint16_t current = emu.readMemory16(0xfffffe20);
+            uint16_t next = (current + add > 999) ? 999 : (uint16_t)(current + add);
+            emu.writeMemory16(0xfffffe20, next);
+            emu.writeMemory8(0xfffffe1d, 1);
+            return;
+        }
+    }
+    if (CrowdControlClient::hasInstance())
+    {
+        CrowdControlClient::instance().enqueueExternalEffect(id, effectCode, quantity, duration, viewer ? viewer : "Viewer");
+    }
 }
 }
 #endif
