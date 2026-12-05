@@ -1,6 +1,7 @@
 const http = require('http');
 const path = require('path');
 const fs = require('fs');
+const { execFileSync } = require('child_process');
 const express = require('express');
 const { WebSocketServer } = require('ws');
 const { WebcastPushConnection } = require('tiktok-live-connector');
@@ -10,6 +11,15 @@ const PORT = Number(process.env.PORT || 3000);
 const RAW_USERNAME = (process.env.TIKTOK_USERNAME || '').trim().replace(/^@+/, '');
 const ALLOW_TEST_GIFT = process.env.ALLOW_TEST_GIFT !== 'false';
 const DIST_DIR = process.env.STATIC_DIR ? path.resolve(process.env.STATIC_DIR) : path.join(__dirname, 'dist');
+
+// Refresh dist on every start: postinstall alone can be skipped when the host reuses a cached build.
+if (!process.env.STATIC_DIR) {
+  try {
+    execFileSync('bash', ['fetch-wasm-dist.sh'], { cwd: __dirname, stdio: 'inherit' });
+  } catch (err) {
+    console.error('[dist] Refresh failed, serving existing files:', err.message);
+  }
+}
 
 const app = express();
 app.use(express.json());
