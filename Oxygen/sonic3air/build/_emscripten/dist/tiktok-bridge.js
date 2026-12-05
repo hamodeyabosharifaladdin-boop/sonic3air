@@ -8,13 +8,6 @@
   const label = document.createElement('span');
   label.textContent = 'TikTok WS: Connecting...';
 
-  const testBtn = document.createElement('button');
-  testBtn.textContent = '🌹 Test Rose';
-  testBtn.style.cssText = 'background:#e11d48;color:#fff;border:none;border-radius:6px;padding:4px 8px;font-size:12px;cursor:pointer';
-  testBtn.onclick = function () {
-    sendTest('rose');
-  };
-
   const GIFTS = {
     rose: ['🌹', 'Rose', '+10 rings'],
     gg: ['🎮', 'GG', '+5 rings'],
@@ -60,13 +53,17 @@
     select.appendChild(option);
   });
   const selectBtn = document.createElement('button');
-  selectBtn.textContent = 'Test';
-  selectBtn.style.cssText = 'background:#2563eb;color:#fff;border:none;border-radius:6px;padding:4px 8px;font-size:12px;cursor:pointer';
+  selectBtn.style.cssText = 'white-space:nowrap;background:#e11d48;color:#fff;border:none;border-radius:6px;padding:4px 8px;font-size:12px;cursor:pointer';
   selectBtn.onclick = function () { sendTest(select.value); };
+  function updateButton() {
+    const gift = GIFTS[select.value];
+    selectBtn.textContent = gift[0] + ' Test ' + gift[1];
+  }
+  select.onchange = updateButton;
+  updateButton();
 
   statusEl.appendChild(dot);
   statusEl.appendChild(label);
-  statusEl.appendChild(testBtn);
   statusEl.appendChild(select);
   statusEl.appendChild(selectBtn);
   document.addEventListener('DOMContentLoaded', function () {
