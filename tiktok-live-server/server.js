@@ -143,11 +143,14 @@ function connectToTikTok() {
     Promise.resolve(tiktokClient.disconnect()).catch(() => {});
   }
   const client = new TikTokLiveConnection(USERNAME, {
-    processInitialData: false,
-    enableExtendedGiftInfo: true,
+    // enableExtendedGiftInfo calls the signed gift/list endpoint, which needs a paid Euler plan.
+    // Gift names already arrive in each gift event (giftDetails), so it is not needed.
+    processInitialData: true,
+    enableExtendedGiftInfo: false,
     ...(SIGN_API_KEY ? { signApiKey: SIGN_API_KEY } : {})
   });
   tiktokClient = client;
+  let live = false; // gifts replayed from initial data arrive before connect() resolves: ignore them
 
   const lost = (reason) => {
     if (client !== tiktokClient) return;
@@ -157,6 +160,7 @@ function connectToTikTok() {
   };
 
   client.on(WebcastEvent.GIFT, (data) => {
+    if (!live) return;
     const effect = mapTikTokGiftToEffect(data);
     lastGift = {
       name: data.giftDetails?.giftName || data.giftName || data.extendedGiftInfo?.name || null,
@@ -180,6 +184,7 @@ function connectToTikTok() {
 
   client.connect().then(() => {
     if (client !== tiktokClient) return;
+    live = true;
     console.log('[tiktok] Connected to @' + USERNAME);
     setTikTokState(true, null);
   }).catch(lost);
