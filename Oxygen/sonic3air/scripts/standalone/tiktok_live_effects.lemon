@@ -1,6 +1,23 @@
 // TikTok LIVE external gift effects via CrowdControl bridge
 // Standalone file - does not modify original Sonic gameplay or save files.
 
+// Drops a monitor (item box) from just above the top of the screen, right over the player.
+// type: 0x01 extra life, 0x02 Robotnik trap, 0x03 rings (10), 0x04 speed shoes, 0x05 fire / 0x06 lightning / 0x07 bubble shield, 0x08 invincibility
+function bool TikTokLive.spawnMonitorBox(u8 type)
+{
+	if (!allocDynamicObjectStd())
+		return false
+
+	// A1 now points to a free object slot
+	objA1.update_address = addressof(MonitorIntact.BaseUpdate)		// Runs the regular monitor initialization on the next frame
+	objA1.subtype2c = type
+	objA1.position.x.u16 = u16[0xffffb010]							// Player's X position
+	objA1.position.y.u16 = camera.position.y.u16 - 0x20				// Just above the visible screen
+	objA1.velocity.y = 0
+	u8[A1 + 0x3c] = 1												// Monitor "is falling" flag (see fn01d63a)
+	return true
+}
+
 function void CrowdControl.triggerEffect(u32 id, string code, s32 quantity, s32 duration, string viewer)
 {
 	if ((global.game_mode & 0x7f) != 0x0c)
@@ -16,6 +33,17 @@ function void CrowdControl.triggerEffect(u32 id, string code, s32 quantity, s32 
 		hud.dirty.rings = 0x01
 		playSound(SFX_RING)
 		CrowdControl.sendResponse(id, 0x00, "Rose: Rings added")
+		return
+	}
+
+	if (code == "spawn_box")
+	{
+		// quantity = monitor type
+		u8 type = (quantity >= 1 && quantity <= 8) ? quantity : 0x03
+		if (TikTokLive.spawnMonitorBox(type))
+			CrowdControl.sendResponse(id, 0x00, "Box dropped")
+		else
+			CrowdControl.sendResponse(id, 0x03, "No free object slot")
 		return
 	}
 

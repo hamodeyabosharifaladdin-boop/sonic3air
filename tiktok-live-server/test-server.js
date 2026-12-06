@@ -16,3 +16,29 @@ assert.ok(v2 && v2.code === 'rose' && v2.quantity === 2 && v2.viewer === 'v2fan'
 assert.strictEqual(mapTikTokGiftToEffect({ giftDetails: { giftName: 'Galaxy', giftType: 2 }, user: { uniqueId: 'v2fan' }, repeatCount: 1 }).code, 'galaxy');
 assert.strictEqual(mapTikTokGiftToEffect({ giftName: 'RandomSticker', giftId: 99999, giftType: 0, repeatCount: 1, uniqueId: 'viewer1' }), null);
 console.log('All gift-mapper tests passed!');
+
+// Heart Me gift and live interaction state
+assert.strictEqual(mapTikTokGiftToEffect({ giftDetails: { giftName: 'Heart Me', giftType: 1 }, user: { uniqueId: 'h' }, repeatCount: 1, repeatEnd: true }).code, 'heart_me');
+const { createLiveState } = require('./live-state');
+const out = [];
+const live = createLiveState((m) => out.push(m));
+live.member('Ali');
+assert.strictEqual(out[0].type, 'member');
+live.like('a', 'Ali', 150);
+live.like('b', 'Bob', 40);
+assert.ok(!out.some((m) => m.code === 'spawn_ring_box'));
+live.like('b', 'Bob', 10); // 200 reached, Bob is the last liker
+const box = out.find((m) => m.code === 'spawn_ring_box');
+assert.ok(box && box.viewer === 'Bob');
+live.like('c', 'Cy', 405); // crosses two marks -> two boxes
+assert.strictEqual(out.filter((m) => m.code === 'spawn_ring_box').length, 3);
+['d', 'e', 'f'].forEach((id) => live.like(id, id, 1));
+const top = live.stats().topLikers;
+assert.strictEqual(top.length, 4);
+assert.deepStrictEqual(top[0], { name: 'Cy', count: 405 });
+for (let i = 0; i < 4; i++) live.share('S' + i);
+assert.ok(!out.some((m) => m.code === 'spawn_random_box'));
+live.share('S4');
+assert.strictEqual(out.filter((m) => m.code === 'spawn_random_box').length, 1);
+assert.strictEqual(live.stats().shareProgress, 0);
+console.log('Live-state tests passed!');

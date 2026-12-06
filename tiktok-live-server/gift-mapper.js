@@ -15,7 +15,9 @@ const GIFT_NAMES = new Map([
   ['confetti', 'confetti'],
   ['sunglasses', 'sunglasses'],
   ['rocket', 'rocket'],
-  ['galaxy', 'galaxy']
+  ['galaxy', 'galaxy'],
+  ['heart me', 'heart_me'],
+  ['heart_me', 'heart_me']
 ]);
 
 // Repeat count already applied per running gift streak

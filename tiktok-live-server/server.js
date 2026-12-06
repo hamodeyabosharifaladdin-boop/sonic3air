@@ -2,11 +2,12 @@ const http = require('http');
 const path = require('path');
 const fs = require('fs');
 const crypto = require('crypto');
-const { execFileSync } = require('child_process');
 const express = require('express');
 const { WebSocketServer } = require('ws');
 const { TikTokLiveConnection, WebcastEvent, ControlEvent } = require('tiktok-live-connector');
 const { mapTikTokGiftToEffect } = require('./gift-mapper');
+const { refreshDist } = require('./fetch-dist');
+const { createLiveState } = require('./live-state');
 
 const PORT = Number(process.env.PORT || 3000);
 // Accepts "name", "@name" or a profile link, and drops spaces, quotes and invisible direction marks
@@ -20,17 +21,8 @@ const SIGN_API_KEY = (process.env.EULER_API_KEY || process.env.SIGN_API_KEY || '
 const ALLOW_TEST_GIFT = process.env.ALLOW_TEST_GIFT !== 'false';
 const DIST_DIR = process.env.STATIC_DIR ? path.resolve(process.env.STATIC_DIR) : path.join(__dirname, 'dist');
 
-let distRefresh = 'skipped';
-// Refresh dist on every start: postinstall alone can be skipped when the host reuses a cached build.
-if (!process.env.STATIC_DIR) {
-  try {
-    execFileSync('bash', ['fetch-wasm-dist.sh'], { cwd: __dirname, stdio: 'inherit' });
-    distRefresh = 'ok';
-  } catch (err) {
-    distRefresh = 'failed';
-    console.error('[dist] Refresh failed, serving existing files:', err.message);
-  }
-}
+let distRefresh = process.env.STATIC_DIR ? 'skipped' : 'running';
+let distError = null;
 
 // Short fingerprint of a served file, shown in /health to tell which version is live
 function fingerprint(name) {
@@ -42,12 +34,12 @@ function fingerprint(name) {
 }
 const SERVED = {
   commit: (process.env.RAILWAY_GIT_COMMIT_SHA || '').slice(0, 7) || null,
-  startedAt: new Date().toISOString(),
-  distRefresh,
-  bridge: fingerprint('tiktok-bridge.js'),
-  wasm: fingerprint('sonic3air_web.wasm')
+  startedAt: new Date().toISOString()
 };
-console.log('[dist] Serving', JSON.stringify(SERVED));
+function servedInfo() {
+  return { ...SERVED, distRefresh, distError, bridge: fingerprint('tiktok-bridge.js'), wasm: fingerprint('sonic3air_web.wasm') };
+}
+console.log('[dist] Serving', JSON.stringify(servedInfo()));
 
 // Code and page files must never come from a browser or proxy cache
 function setNoStore(res, filePath) {
@@ -85,11 +77,15 @@ app.get('/health', (_req, res) => {
     tiktokError,
     lastGift,
     wsClients: wss.clients.size,
-    served: SERVED
+    served: servedInfo(),
+    stats: live.stats()
   });
 });
 
 app.get('/play', (_req, res) => {
+  if (distRefresh === 'running' && !fs.existsSync(path.join(DIST_DIR, 'sonic3air_web.html'))) {
+    return res.status(503).set('Retry-After', '15').send('Game files are being downloaded, please reload in a minute.');
+  }
   const gameHtml = path.join(DIST_DIR, 'sonic3air_web.html');
   if (fs.existsSync(gameHtml)) {
     return res.sendFile(gameHtml, { cacheControl: false, headers: { 'Cache-Control': 'no-store' } });
@@ -107,8 +103,28 @@ function broadcast(payload) {
   }
 }
 
+const live = createLiveState(broadcast);
+
 wss.on('connection', (ws) => {
   ws.send(JSON.stringify({ type: 'status', tiktokConnected, usernameConfigured: Boolean(USERNAME) }));
+  ws.send(JSON.stringify(live.stats()));
+});
+
+// type: member | like | likes200 | share | shares5 | heart_me | reset   (e.g. /api/test-event?type=likes200)
+app.all('/api/test-event', (req, res) => {
+  if (!ALLOW_TEST_GIFT) return res.status(403).json({ ok: false, error: 'Test endpoint disabled' });
+  const type = String(req.query.type || req.body?.type || '').toLowerCase();
+  const viewer = String(req.query.viewer || req.body?.viewer || 'TestViewer').slice(0, 40);
+  const id = 'test-' + viewer;
+  if (type === 'member') live.member(viewer);
+  else if (type === 'like') live.like(id, viewer, Number(req.query.count || 1));
+  else if (type === 'likes200') live.like(id, viewer, 200);
+  else if (type === 'share') live.share(viewer);
+  else if (type === 'shares5') for (let i = 0; i < 5; i++) live.share(viewer);
+  else if (type === 'heart_me') broadcast({ type: 'gift', code: 'heart_me', quantity: 1, viewer, giftName: 'Heart Me', timestamp: Date.now(), simulated: true });
+  else if (type === 'reset') live.reset();
+  else return res.status(400).json({ ok: false, error: 'type must be member, like, likes200, share, shares5, heart_me or reset' });
+  res.json({ ok: true, type, sentToClients: wss.clients.size, stats: live.stats() });
 });
 
 app.all('/api/test-gift', (req, res) => {
@@ -150,7 +166,7 @@ function connectToTikTok() {
     ...(SIGN_API_KEY ? { signApiKey: SIGN_API_KEY } : {})
   });
   tiktokClient = client;
-  let live = false; // gifts replayed from initial data arrive before connect() resolves: ignore them
+  let live_ = false; // gifts replayed from initial data arrive before connect() resolves: ignore them
 
   const lost = (reason) => {
     if (client !== tiktokClient) return;
@@ -160,7 +176,7 @@ function connectToTikTok() {
   };
 
   client.on(WebcastEvent.GIFT, (data) => {
-    if (!live) return;
+    if (!live_) return;
     const effect = mapTikTokGiftToEffect(data);
     lastGift = {
       name: data.giftDetails?.giftName || data.giftName || data.extendedGiftInfo?.name || null,
@@ -173,6 +189,13 @@ function connectToTikTok() {
       broadcast(effect);
     }
   });
+  const who = (d) => {
+    const u = d.user || d;
+    return { id: String(u.uniqueId || u.userId || u.nickname || 'viewer'), name: String(u.nickname || u.uniqueId || 'Viewer').slice(0, 40) };
+  };
+  client.on(WebcastEvent.MEMBER, (d) => { if (live_) live.member(who(d).name); });
+  client.on(WebcastEvent.LIKE, (d) => { if (live_) { const w = who(d); live.like(w.id, w.name, d.likeCount); } });
+  client.on(WebcastEvent.SHARE, (d) => { if (live_) live.share(who(d).name); });
   client.on(WebcastEvent.STREAM_END, () => lost('Stream ended'));
   client.on(ControlEvent.DISCONNECTED, () => lost('Disconnected'));
   client.on(ControlEvent.ERROR, (err) => {
@@ -184,7 +207,7 @@ function connectToTikTok() {
 
   client.connect().then(() => {
     if (client !== tiktokClient) return;
-    live = true;
+    live_ = true;
     console.log('[tiktok] Connected to @' + USERNAME);
     setTikTokState(true, null);
   }).catch(lost);
@@ -198,4 +221,14 @@ function scheduleReconnect() {
 server.listen(PORT, () => {
   console.log('Listening on port ' + PORT);
   connectToTikTok();
+  // Refresh the game files in the background so the server answers /health right away
+  if (!process.env.STATIC_DIR) {
+    refreshDist(DIST_DIR)
+      .then((n) => { distRefresh = 'ok'; console.log('[dist] Refresh ok, ' + n + ' files updated'); })
+      .catch((err) => {
+        distRefresh = 'failed';
+        distError = String(err.message || err).slice(0, 300);
+        console.error('[dist] Refresh failed, serving existing files:', distError);
+      });
+  }
 });
