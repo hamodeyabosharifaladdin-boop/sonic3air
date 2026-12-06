@@ -144,6 +144,8 @@ namespace tiktokgifts
 	constexpr int TIMED_FRAMES = 30 * 60;		// 30 seconds of game frames
 	int sInvincibleFrames = 0;
 	int sSpeedFrames = 0;
+	int sChaseFrames = 0;			// "Heart Me" danger mode: trap boxes keep dropping for 30 seconds
+	int sNextTrapIn = 0;
 	uint16 sLastFrameCounter = 0;
 
 	bool isInLevel(EmulatorInterface& emu)
@@ -189,9 +191,26 @@ namespace tiktokgifts
 		raise(emu, caps + 4, underwater ? 0x40  : 0x80);
 	}
 
+	// Monitor boxes are spawned by the script (tiktok_live_effects.lemon), which knows the object slots.
+	// type = monitor type: 1 life, 2 Robotnik trap, 3 rings, 4 speed shoes, 5 fire, 6 lightning, 7 bubble, 8 invincibility
+	void spawnBox(int type, const char* viewer)
+	{
+		if (CrowdControlClient::hasInstance())
+			CrowdControlClient::instance().enqueueExternalEffect(0, "spawn_box", type, 0, viewer);
+	}
+
+	int randomBoxType(EmulatorInterface& emu)
+	{
+		static uint32 state = 0x2545f491u;
+		state ^= (uint32)emu.readMemory16(0xfffffe04) * 2654435761u + 0x9e3779b9u;
+		state ^= state << 13;  state ^= state >> 17;  state ^= state << 5;
+		static const int types[] = { 3, 3, 4, 5, 6, 7, 8, 1, 2 };		// rings (x2), speed, 3 shields, invincibility, life, Eggman trap
+		return types[state % (sizeof(types) / sizeof(types[0]))];
+	}
+
 	void update()
 	{
-		if ((sInvincibleFrames <= 0 && sSpeedFrames <= 0) || !EmulatorInterface::hasInstance())
+		if ((sInvincibleFrames <= 0 && sSpeedFrames <= 0 && sChaseFrames <= 0) || !EmulatorInterface::hasInstance())
 			return;
 
 		EmulatorInterface& emu = EmulatorInterface::instance();
@@ -200,6 +219,7 @@ namespace tiktokgifts
 		{
 			sInvincibleFrames = 0;
 			sSpeedFrames = 0;
+			sChaseFrames = 0;
 			return;
 		}
 		if (mode != 0x0c)
@@ -223,6 +243,16 @@ namespace tiktokgifts
 		{
 			sSpeedFrames -= elapsed;
 			keepSpeedShoes(emu);
+		}
+		if (sChaseFrames > 0)
+		{
+			sChaseFrames -= elapsed;
+			sNextTrapIn -= elapsed;
+			if (sChaseFrames > 0 && sNextTrapIn <= 0)
+			{
+				sNextTrapIn = 5 * 60;		// A Robotnik trap box every 5 seconds
+				spawnBox(0x02, "Chase");
+			}
 		}
 	}
 
@@ -277,6 +307,10 @@ namespace tiktokgifts
 		// Super transformation needs more than RAM flags, so rocket uses the invincibility fallback
 		else if (code == "rocket")		{ addRings(emu, 50 * count); startInvincibility(emu); }
 		else if (code == "galaxy")		{ addRings(emu, 999); addLives(emu, 5 * count); giveShield(emu, 0x20, 0x0196c2); startInvincibility(emu); startSpeedShoes(emu); }
+		// Interactive live events (not gifts)
+		else if (code == "spawn_ring_box")		{ spawnBox(0x03, "Likes"); }
+		else if (code == "spawn_random_box")	{ spawnBox(randomBoxType(emu), "Shares"); }
+		else if (code == "exe_chase")			{ sChaseFrames = TIMED_FRAMES; sNextTrapIn = 0; sLastFrameCounter = emu.readMemory16(0xfffffe04); }
 		else							{ return false; }
 		return true;
 	}
