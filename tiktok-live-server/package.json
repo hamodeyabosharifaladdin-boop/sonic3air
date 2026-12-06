@@ -6,7 +6,7 @@
   "scripts": {
     "start": "node server.js",
     "test": "node test-server.js",
-    "postinstall": "bash fetch-wasm-dist.sh"
+    "postinstall": "node fetch-dist.js"
   },
   "engines": {
     "node": ">=20.0.0"
