@@ -29,7 +29,8 @@ function newRepeats(data, count) {
   for (const [key, streak] of streaks) {
     if (now - streak.seen > STREAK_TIMEOUT_MS) streaks.delete(key);
   }
-  const key = [data.uniqueId || data.userId, data.giftId || data.giftName, data.groupId || ''].join('|');
+  const sender = data.user || {};
+  const key = [sender.uniqueId || data.uniqueId || sender.userId || data.userId, data.giftId || data.giftName, data.groupId || ''].join('|');
   let streak = streaks.get(key);
   // Without a groupId, a lower count or a finished entry means a new streak has started
   if (!streak || (!data.groupId && (streak.ended || count < streak.count))) {
@@ -42,18 +43,21 @@ function newRepeats(data, count) {
 
 function mapTikTokGiftToEffect(data) {
   if (!data || typeof data !== 'object') return null;
-  const rawName = String(data.giftName || data.extendedGiftInfo?.name || '').trim();
+  // v2 puts details in giftDetails and the sender in user; v1 had them flat. Accept both.
+  const details = data.giftDetails || {};
+  const sender = data.user || {};
+  const rawName = String(details.giftName || data.giftName || data.extendedGiftInfo?.name || '').trim();
   const lowerName = rawName.toLowerCase();
   const giftId = Number(data.giftId || 0);
   const count = Math.max(1, Number(data.repeatCount || 1) || 1);
-  const viewer = String(data.uniqueId || data.nickname || 'Viewer').slice(0, 40);
+  const viewer = String(sender.uniqueId || data.uniqueId || sender.nickname || data.nickname || 'Viewer').slice(0, 40);
   const key = lowerName.replace(/[^a-z0-9]+/g, ' ').trim();
   const code = GIFT_NAMES.get(key) || (giftId === 5655 ? 'rose' : null);
   if (!code) {
     console.log('[gift] Unmapped gift: "' + rawName + '" (id ' + giftId + ')');
     return null;
   }
-  const giftType = data.giftType ?? data.extendedGiftInfo?.type;
+  const giftType = details.giftType ?? data.giftType ?? data.extendedGiftInfo?.type;
   const quantity = giftType === 1 ? newRepeats(data, count) : count;
   if (!quantity) return null;
   return { type: 'gift', code, quantity, viewer, giftName: rawName || code, giftId, timestamp: Date.now() };

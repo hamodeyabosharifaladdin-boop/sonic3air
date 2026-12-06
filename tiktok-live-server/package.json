@@ -9,11 +9,11 @@
     "postinstall": "bash fetch-wasm-dist.sh"
   },
   "engines": {
-    "node": ">=18.0.0"
+    "node": ">=20.0.0"
   },
   "dependencies": {
     "express": "^4.19.2",
-    "tiktok-live-connector": "^1.2.3",
+    "tiktok-live-connector": "^2.5.0",
     "ws": "^8.18.0"
   }
 }

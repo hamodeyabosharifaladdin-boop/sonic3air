@@ -10,5 +10,9 @@ assert.strictEqual(streak(3, true), null);
 const noGroup = () => mapTikTokGiftToEffect({ extendedGiftInfo: { name: 'Rose', type: 1 }, repeatEnd: true, repeatCount: 1, uniqueId: 'fan3' });
 assert.strictEqual(noGroup().code, 'rose');
 assert.strictEqual(noGroup().quantity, 1);
+// v2 event shape
+const v2 = mapTikTokGiftToEffect({ giftId: 5655, giftDetails: { giftName: 'Rose', giftType: 1 }, user: { uniqueId: 'v2fan' }, repeatCount: 2, repeatEnd: false, groupId: 'g9' });
+assert.ok(v2 && v2.code === 'rose' && v2.quantity === 2 && v2.viewer === 'v2fan');
+assert.strictEqual(mapTikTokGiftToEffect({ giftDetails: { giftName: 'Galaxy', giftType: 2 }, user: { uniqueId: 'v2fan' }, repeatCount: 1 }).code, 'galaxy');
 assert.strictEqual(mapTikTokGiftToEffect({ giftName: 'RandomSticker', giftId: 99999, giftType: 0, repeatCount: 1, uniqueId: 'viewer1' }), null);
 console.log('All gift-mapper tests passed!');

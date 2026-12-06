@@ -5,7 +5,7 @@ const crypto = require('crypto');
 const { execFileSync } = require('child_process');
 const express = require('express');
 const { WebSocketServer } = require('ws');
-const { WebcastPushConnection } = require('tiktok-live-connector');
+const { TikTokLiveConnection, WebcastEvent, ControlEvent } = require('tiktok-live-connector');
 const { mapTikTokGiftToEffect } = require('./gift-mapper');
 
 const PORT = Number(process.env.PORT || 3000);
@@ -15,6 +15,8 @@ const USERNAME = (process.env.TIKTOK_USERNAME || '')
   .replace(/[/?].*$/, '')
   .replace(/[^A-Za-z0-9._]/g, '');
 const RETRY_MS = 15000;
+// Optional Euler Stream key (eulerstream.com): the free signing service may refuse shared hosting IPs with 403
+const SIGN_API_KEY = (process.env.EULER_API_KEY || process.env.SIGN_API_KEY || '').trim();
 const ALLOW_TEST_GIFT = process.env.ALLOW_TEST_GIFT !== 'false';
 const DIST_DIR = process.env.STATIC_DIR ? path.resolve(process.env.STATIC_DIR) : path.join(__dirname, 'dist');
 
@@ -78,6 +80,7 @@ app.get('/health', (_req, res) => {
     wasmExists: fs.existsSync(path.join(DIST_DIR, 'sonic3air_web.wasm')),
     tiktokUsernameConfigured: Boolean(USERNAME),
     tiktokUsername: USERNAME || null,
+    signApiKeyConfigured: Boolean(SIGN_API_KEY),
     tiktokConnected,
     tiktokError,
     lastGift,
@@ -136,10 +139,14 @@ function connectToTikTok() {
   if (tiktokClient) {
     // Drop the previous attempt so it cannot deliver gifts twice
     tiktokClient.removeAllListeners();
-    tiktokClient.on('error', () => {});
-    tiktokClient.disconnect();
+    tiktokClient.on(ControlEvent.ERROR, () => {});
+    Promise.resolve(tiktokClient.disconnect()).catch(() => {});
   }
-  const client = new WebcastPushConnection(USERNAME, { processInitialData: false, enableExtendedGiftInfo: true });
+  const client = new TikTokLiveConnection(USERNAME, {
+    processInitialData: false,
+    enableExtendedGiftInfo: true,
+    ...(SIGN_API_KEY ? { signApiKey: SIGN_API_KEY } : {})
+  });
   tiktokClient = client;
 
   const lost = (reason) => {
@@ -149,10 +156,10 @@ function connectToTikTok() {
     scheduleReconnect();
   };
 
-  client.on('gift', (data) => {
+  client.on(WebcastEvent.GIFT, (data) => {
     const effect = mapTikTokGiftToEffect(data);
     lastGift = {
-      name: data.giftName || data.extendedGiftInfo?.name || null,
+      name: data.giftDetails?.giftName || data.giftName || data.extendedGiftInfo?.name || null,
       id: data.giftId || null,
       code: effect ? effect.code : null,
       at: new Date().toISOString()
@@ -162,9 +169,9 @@ function connectToTikTok() {
       broadcast(effect);
     }
   });
-  client.on('streamEnd', () => lost('Stream ended'));
-  client.on('disconnected', () => lost('Disconnected'));
-  client.on('error', (err) => {
+  client.on(WebcastEvent.STREAM_END, () => lost('Stream ended'));
+  client.on(ControlEvent.DISCONNECTED, () => lost('Disconnected'));
+  client.on(ControlEvent.ERROR, (err) => {
     if (client !== tiktokClient) return;
     // Errors can also occur on a working connection: only reconnect if there is none
     tiktokError = describeError(err);
