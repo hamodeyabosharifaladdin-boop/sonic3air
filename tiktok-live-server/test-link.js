@@ -6,6 +6,7 @@ const ControlEvent = { DECODED_DATA: 'decodedData', DISCONNECTED: 'disconnected'
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 let scenario;
+let ended = 0;
 const clients = [];
 class FakeClient extends EventEmitter {
   constructor() { super(); this.roomId = '123'; this.roomInfo = null; clients.push(this); }
@@ -16,7 +17,7 @@ class FakeClient extends EventEmitter {
 const make = (extra) => {
   const got = [];
   const link = createLink({ Client: FakeClient, WebcastEvent, ControlEvent, username: 'x', retryMs: 40, watchdogMs: 30, silenceMs: 150, firstEventMs: 100,
-    handlers: { gift: (d) => got.push(['gift', d]), like: (d) => got.push(['like', d]) }, ...extra });
+    handlers: { gift: (d) => got.push(['gift', d]), like: (d) => got.push(['like', d]), streamEnd: () => { ended++; } }, ...extra });
   return { link, got };
 };
 
@@ -42,6 +43,7 @@ const make = (extra) => {
 
   // Stream ends: false immediately
   c.emit('streamEnd', {});
+  assert.strictEqual(ended, 1);
   assert.strictEqual(t.link.state.connected, false);
   t.link.stop();
 
