@@ -143,7 +143,11 @@ function createLink(opts) {
     guard(WebcastEvent.MEMBER, handlers.member);
     guard(WebcastEvent.LIKE, handlers.like);
     guard(WebcastEvent.SHARE, handlers.share);
-    client.on(WebcastEvent.STREAM_END, () => fail(gen, 'Stream ended'));
+    client.on(WebcastEvent.STREAM_END, () => {
+      if (gen !== generation) return;
+      try { if (handlers.streamEnd) handlers.streamEnd(); } catch (err) { log('[tiktok] streamEnd handler failed: ' + describeError(err)); }
+      fail(gen, 'Stream ended');
+    });
     client.on(ControlEvent.DISCONNECTED, () => fail(gen, 'Disconnected'));
     client.on(ControlEvent.ERROR, (err) => {
       if (gen !== generation) return;

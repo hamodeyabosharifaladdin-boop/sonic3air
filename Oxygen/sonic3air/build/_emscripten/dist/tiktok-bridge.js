@@ -1,5 +1,5 @@
 // TikTok LIVE bridge: connects the game page to the server (WebSocket), forwards gifts / events to the
-// WebAssembly game and draws the stream overlay (join box, Top 4 likers, progress counters, notifications).
+// WebAssembly game and draws the stream overlay (join box, Top 4 likers, progress counters, notifications, activity log).
 // The overlay is placed in the black bars around the 16:9 game canvas whenever there is room for it.
 (function () {
   'use strict';
@@ -69,6 +69,15 @@
     '@keyframes tt-pulse{from{box-shadow:inset 0 0 40px 8px rgba(220,0,0,.45)}to{box-shadow:inset 0 0 110px 30px rgba(220,0,0,.9)}}',
     '#tt-chase{background:#b91c1c;font-weight:800;font-size:15px;display:none;text-align:center}',
     '#tt-toggle{position:fixed;bottom:4px;left:4px;z-index:100000;pointer-events:auto;width:28px;height:28px;border-radius:50%;border:none;background:rgba(15,18,28,.7);color:#fff;font-size:14px;opacity:.55}',
+    '#tt-log{position:absolute;display:none;flex-direction:column;width:300px;max-height:50vh;pointer-events:auto}',
+    '#tt-log.open{display:flex}',
+    '#tt-log .tt-lh{display:flex;flex-wrap:wrap;align-items:center;gap:6px;margin-bottom:4px}',
+    '#tt-log button{font-size:11px;border:none;border-radius:6px;padding:3px 7px;background:rgba(255,255,255,.18);color:#fff;cursor:pointer}',
+    '#tt-log button.on{background:#16a34a}',
+    '#tt-logbody{overflow-y:auto;-webkit-overflow-scrolling:touch;flex:1;min-height:40px}',
+    '.tt-le{display:flex;gap:6px;padding:3px 0;border-top:1px solid rgba(255,255,255,.1);font-size:12px;line-height:1.35}',
+    '.tt-le .tt-t{opacity:.6;font-size:10px;font-variant-numeric:tabular-nums}',
+    '#tt-logbtn{position:fixed;bottom:4px;left:38px;z-index:100000;pointer-events:auto;width:28px;height:28px;border-radius:50%;border:none;background:rgba(15,18,28,.7);color:#fff;font-size:15px;opacity:.55}',
     '#tt-root.hidden .tt-hide{display:none!important}',
     // horizontal mode: bars above / below the canvas
     '#tt-root.mode-h .tt-dock{left:8px;right:8px;flex-direction:row;align-items:center;flex-wrap:nowrap}',
@@ -140,11 +149,85 @@
   const chaseBanner = el('div', null, '', 'tt-card'); chaseBanner.id = 'tt-chase';
   const notices = el('div', 'display:flex;flex-direction:column;gap:6px;min-width:0', null, 'tt-grow');
 
+  // ---- Activity log (server is the source of truth, localStorage is a backup with the same 48 h rule) -----------------------
+  const LOG_TTL_MS = 48 * 60 * 60 * 1000;
+  const LS_KEY = 'tt-activity-log';
+  let logEntries = [];               // newest first
+  let logAutoClear = false;
+  function lsRead() { try { return JSON.parse(localStorage.getItem(LS_KEY) || 'null'); } catch (e) { return null; } }
+  function lsWrite() { try { localStorage.setItem(LS_KEY, JSON.stringify({ entries: logEntries, autoClear: logAutoClear })); } catch (e) { /* private mode */ } }
+  function pruneLog() {
+    const limit = Date.now() - LOG_TTL_MS;
+    const before = logEntries.length;
+    logEntries = logEntries.filter(function (e) { return Date.parse(e.timestamp) > limit; });
+    return before !== logEntries.length;
+  }
+  function pad(n) { return (n < 10 ? '0' : '') + n; }
+  function fmtTime(iso) {
+    const d = new Date(iso);
+    return d.getFullYear() + '-' + pad(d.getMonth() + 1) + '-' + pad(d.getDate()) + ' ' + pad(d.getHours()) + ':' + pad(d.getMinutes()) + ':' + pad(d.getSeconds());
+  }
+
+  const logPanel = el('div', null, null, 'tt-card tt-hide'); logPanel.id = 'tt-log';
+  const logHead = el('div', null, null, 'tt-lh');
+  const logTitle = el('span', 'font-weight:700;flex:1', '📜 Activity Log');
+  const autoBtn = el('button', null, '');
+  const clearBtn = el('button', null, 'مسح السجل');
+  const logBody = el('div'); logBody.id = 'tt-logbody';
+  logHead.append(logTitle, autoBtn, clearBtn);
+  logPanel.append(logHead, logBody);
+
+  function renderLog() {
+    autoBtn.textContent = 'حذف عند انتهاء البث: ' + (logAutoClear ? 'On' : 'Off');
+    autoBtn.className = logAutoClear ? 'on' : '';
+    logBody.textContent = '';
+    if (!logEntries.length) { logBody.appendChild(el('div', 'opacity:.6;font-size:12px;padding:4px 0', '—')); return; }
+    logEntries.forEach(function (e) {
+      const row = el('div', null, null, 'tt-le');
+      row.append(el('span', null, e.icon || '•'));
+      const body = el('div', 'min-width:0;flex:1');
+      const line = el('div');
+      if (e.viewer) { const v = el('b', null, e.viewer); v.dir = 'auto'; line.append(v, ' '); }
+      line.append(document.createTextNode(e.text || ''));
+      body.append(line, el('div', null, fmtTime(e.timestamp), 'tt-t'));
+      row.appendChild(body);
+      logBody.appendChild(row);
+    });
+  }
+  function setLog(entries, settings, cleared) {
+    if (cleared) logEntries = [];
+    else {
+      // Join with the local backup (e.g. after a server restart), newest first
+      const byId = {};
+      logEntries.concat(entries).forEach(function (e) { byId[e.id] = e; });
+      logEntries = Object.keys(byId).map(function (k) { return byId[k]; }).sort(function (a, b) { return Date.parse(b.timestamp) - Date.parse(a.timestamp); });
+    }
+    if (settings && typeof settings.autoClearOnStreamEnd === 'boolean') logAutoClear = settings.autoClearOnStreamEnd;
+    pruneLog();
+    lsWrite();
+    renderLog();
+  }
+  function post(url, body) {
+    return fetch(url, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body || {}) }).catch(function () {});
+  }
+  autoBtn.onclick = function () { logAutoClear = !logAutoClear; lsWrite(); renderLog(); post('/api/activity-log/settings', { autoClearOnStreamEnd: logAutoClear }); };
+  clearBtn.onclick = function () { logEntries = []; lsWrite(); renderLog(); post('/api/activity-log/clear'); };
+
+  const logBtn = el('button', null, '≡'); logBtn.id = 'tt-logbtn';
+  logBtn.title = 'Activity Log';
+  logBtn.onclick = function () { logPanel.classList.toggle('open'); layout(); };
+
+  // Restore the backup right away (48 h rule applies)
+  (function () {
+    const saved = lsRead();
+    if (saved && Array.isArray(saved.entries)) { logEntries = saved.entries; logAutoClear = Boolean(saved.autoClear); pruneLog(); }
+  })();
+
   // Compose
   dockA.append(statusCard, joinBox, likersCard);
   dockB.append(likeBar.wrap, shareBar.wrap, chaseBanner, notices);
   [statusCard, joinBox, likersCard, likeBar.wrap, shareBar.wrap, chaseBanner, notices].forEach(function (e) { e.classList.add('tt-hide'); });
-  root.append(alertEl, dockA, dockB);
+  root.append(alertEl, dockA, dockB, logPanel);
 
   const toggle = el('button', null, '☰'); toggle.id = 'tt-toggle';
   toggle.onclick = function () { root.classList.toggle('hidden'); };
@@ -176,6 +259,10 @@
       dockA.style.cssText = 'left:6px;width:170px';
       dockB.style.cssText = 'right:6px;width:200px;top:auto;max-height:55%';
     }
+    // The log drawer never sits over the bottom corners (touch controls): left column, top bar side or right edge
+    if (mode === 'v-bars') logPanel.style.cssText = 'left:6px;width:' + (left - 12) + 'px;top:290px;bottom:8px;max-height:none';
+    else if (mode === 'h-bars') logPanel.style.cssText = 'right:6px;top:' + (top + 6) + 'px;width:300px;max-height:' + Math.max(120, vh * 0.45) + 'px';
+    else logPanel.style.cssText = 'right:6px;top:8px;width:260px;max-height:40vh';
   }
 
   // ---- Notifications --------------------------------------------------------------------------------------------
@@ -287,6 +374,7 @@
         else if (msg.type === 'event') onEvent(msg);
         else if (msg.type === 'member') showJoin(String(msg.viewer || 'Viewer'));
         else if (msg.type === 'stats') renderStats(msg);
+        else if (msg.type === 'activity_log') { setLog(msg.entries || [], msg.settings, msg.cleared); }
         else if (msg.type === 'status') {
           dot.style.background = msg.tiktokConnected ? '#22c55e' : '#38bdf8';
           setStatus(msg.tiktokConnected ? 'TikTok LIVE: Connected' : 'WS Ready (Stream Offline)');
@@ -303,10 +391,13 @@
   function start() {
     document.body.appendChild(root);
     document.body.appendChild(toggle);
+    document.body.appendChild(logBtn);
+    renderLog();
     renderStats({});
     layout();
     window.addEventListener('resize', layout);
     setInterval(layout, 1500); // the game resizes its canvas after it has started
+    setInterval(function () { if (pruneLog()) { lsWrite(); renderLog(); } }, 10 * 60 * 1000); // 48 h rule while the page stays open
     connectWS();
   }
   if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', start); else start();
