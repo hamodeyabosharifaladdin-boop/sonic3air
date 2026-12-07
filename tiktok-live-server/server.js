@@ -59,10 +59,6 @@ if (fs.existsSync(DIST_DIR)) {
   }));
 }
 
-let tiktokConnected = false;
-let tiktokClient = null;
-let reconnectTimer = null;
-let tiktokError = USERNAME ? 'Connecting...' : 'TIKTOK_USERNAME is not set';
 let lastGift = null;
 
 app.get('/health', (_req, res) => {
@@ -73,8 +69,19 @@ app.get('/health', (_req, res) => {
     tiktokUsernameConfigured: Boolean(USERNAME),
     tiktokUsername: USERNAME || null,
     signApiKeyConfigured: Boolean(SIGN_API_KEY),
-    tiktokConnected,
-    tiktokError,
+    tiktokConnected: link.state.connected,
+    tiktokPhase: link.state.phase,
+    tiktokError: link.state.error,
+    roomId: link.state.roomId,
+    roomStatus: link.state.roomStatus,
+    lastEventAt: link.state.lastEventAt,
+    lastEventType: link.state.lastEventType,
+    eventCounts: link.state.eventCounts,
+    liveCheck: link.state.liveCheck,
+    liveCheckedAt: link.state.liveCheckedAt,
+    liveCheckError: link.state.liveCheckError,
+    connectedAt: link.state.connectedAt,
+    connectAttempts: link.state.attempts,
     lastGift,
     wsClients: wss.clients.size,
     served: servedInfo(),
@@ -106,7 +113,7 @@ function broadcast(payload) {
 const live = createLiveState(broadcast);
 
 wss.on('connection', (ws) => {
-  ws.send(JSON.stringify({ type: 'status', tiktokConnected, usernameConfigured: Boolean(USERNAME) }));
+  ws.send(JSON.stringify({ type: 'status', tiktokConnected: link.state.connected, usernameConfigured: Boolean(USERNAME) }));
   ws.send(JSON.stringify(live.stats()));
 });
 
@@ -137,90 +144,50 @@ app.all('/api/test-gift', (req, res) => {
   res.json({ ok: true, sentToClients: wss.clients.size, payload });
 });
 
-function setTikTokState(connected, error) {
-  tiktokConnected = connected;
-  tiktokError = error ? describeError(error) : null;
-  broadcast({ type: 'status', tiktokConnected: connected, usernameConfigured: true });
-}
-
-function describeError(error) {
-  if (typeof error === 'string') return error;
-  const cause = error.exception || error;
-  const text = [error.info, cause.name !== 'Error' && cause.name, cause.message].filter(Boolean).join(': ');
-  return (text || String(error)).slice(0, 300);
-}
-
-function connectToTikTok() {
-  if (!USERNAME) return;
-  if (tiktokClient) {
-    // Drop the previous attempt so it cannot deliver gifts twice
-    tiktokClient.removeAllListeners();
-    tiktokClient.on(ControlEvent.ERROR, () => {});
-    Promise.resolve(tiktokClient.disconnect()).catch(() => {});
-  }
-  const client = new TikTokLiveConnection(USERNAME, {
-    // enableExtendedGiftInfo calls the signed gift/list endpoint, which needs a paid Euler plan.
-    // Gift names already arrive in each gift event (giftDetails), so it is not needed.
+const { createLink } = require('./tiktok-link');
+const who = (d) => {
+  const u = d.user || d;
+  return { id: String(u.uniqueId || u.userId || u.nickname || 'viewer'), name: String(u.nickname || u.uniqueId || 'Viewer').slice(0, 40) };
+};
+const link = createLink({
+  Client: TikTokLiveConnection,
+  WebcastEvent,
+  ControlEvent,
+  username: USERNAME,
+  retryMs: RETRY_MS,
+  log: console.log,
+  // enableExtendedGiftInfo calls the signed gift/list endpoint, which needs a paid Euler plan.
+  // Gift names already arrive in each gift event (giftDetails), so it is not needed.
+  clientOptions: {
     processInitialData: true,
     enableExtendedGiftInfo: false,
+    fetchRoomInfoOnConnect: true,
     ...(SIGN_API_KEY ? { signApiKey: SIGN_API_KEY } : {})
-  });
-  tiktokClient = client;
-  let live_ = false; // gifts replayed from initial data arrive before connect() resolves: ignore them
-
-  const lost = (reason) => {
-    if (client !== tiktokClient) return;
-    console.log('[tiktok] Not connected: ' + describeError(reason));
-    setTikTokState(false, reason);
-    scheduleReconnect();
-  };
-
-  client.on(WebcastEvent.GIFT, (data) => {
-    if (!live_) return;
-    const effect = mapTikTokGiftToEffect(data);
-    lastGift = {
-      name: data.giftDetails?.giftName || data.giftName || data.extendedGiftInfo?.name || null,
-      id: data.giftId || null,
-      code: effect ? effect.code : null,
-      at: new Date().toISOString()
-    };
-    if (effect) {
-      console.log('[gift] ' + effect.viewer + ' -> ' + effect.code + ' x' + effect.quantity + ' (game pages: ' + wss.clients.size + ')');
-      broadcast(effect);
-    }
-  });
-  const who = (d) => {
-    const u = d.user || d;
-    return { id: String(u.uniqueId || u.userId || u.nickname || 'viewer'), name: String(u.nickname || u.uniqueId || 'Viewer').slice(0, 40) };
-  };
-  client.on(WebcastEvent.MEMBER, (d) => { if (live_) live.member(who(d).name); });
-  client.on(WebcastEvent.LIKE, (d) => { if (live_) { const w = who(d); live.like(w.id, w.name, d.likeCount); } });
-  client.on(WebcastEvent.SHARE, (d) => { if (live_) live.share(who(d).name); });
-  client.on(WebcastEvent.STREAM_END, () => lost('Stream ended'));
-  client.on(ControlEvent.DISCONNECTED, () => lost('Disconnected'));
-  client.on(ControlEvent.ERROR, (err) => {
-    if (client !== tiktokClient) return;
-    // Errors can also occur on a working connection: only reconnect if there is none
-    tiktokError = describeError(err);
-    if (!tiktokConnected) scheduleReconnect();
-  });
-
-  client.connect().then(() => {
-    if (client !== tiktokClient) return;
-    live_ = true;
-    console.log('[tiktok] Connected to @' + USERNAME);
-    setTikTokState(true, null);
-  }).catch(lost);
-}
-
-function scheduleReconnect() {
-  if (reconnectTimer || !USERNAME) return;
-  reconnectTimer = setTimeout(() => { reconnectTimer = null; connectToTikTok(); }, RETRY_MS);
-}
+  },
+  onState: (st) => broadcast({ type: 'status', tiktokConnected: st.connected, usernameConfigured: Boolean(USERNAME) }),
+  handlers: {
+    gift: (data) => {
+      const effect = mapTikTokGiftToEffect(data);
+      lastGift = {
+        name: data.giftDetails?.giftName || data.giftName || data.extendedGiftInfo?.name || null,
+        id: data.giftId || null,
+        code: effect ? effect.code : null,
+        at: new Date().toISOString()
+      };
+      if (effect) {
+        console.log('[gift] ' + effect.viewer + ' -> ' + effect.code + ' x' + effect.quantity + ' (game pages: ' + wss.clients.size + ')');
+        broadcast(effect);
+      }
+    },
+    member: (d) => live.member(who(d).name),
+    like: (d) => { const w = who(d); live.like(w.id, w.name, d.likeCount); },
+    share: (d) => live.share(who(d).name)
+  }
+});
 
 server.listen(PORT, () => {
   console.log('Listening on port ' + PORT);
-  connectToTikTok();
+  link.start();
   // Refresh the game files in the background so the server answers /health right away
   if (!process.env.STATIC_DIR) {
     refreshDist(DIST_DIR)
