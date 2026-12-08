@@ -5,7 +5,9 @@ const crypto = require('crypto');
 const express = require('express');
 const { WebSocketServer } = require('ws');
 const { TikTokLiveConnection, WebcastEvent, ControlEvent } = require('tiktok-live-connector');
-const { mapTikTokGiftToEffect } = require('./gift-mapper');
+const { mapTikTokGiftToEffect, avatarOf } = require('./gift-mapper');
+const { createGiftConfig, safeUrl } = require('./gift-config');
+const { EFFECTS, resolveCalls, getEffect } = require('./effects');
 const { refreshDist } = require('./fetch-dist');
 const { createLiveState } = require('./live-state');
 const { createActivityLog } = require('./activity-log');
@@ -20,6 +22,8 @@ const RETRY_MS = 15000;
 // Optional Euler Stream key (eulerstream.com): the free signing service may refuse shared hosting IPs with 403
 const SIGN_API_KEY = (process.env.EULER_API_KEY || process.env.SIGN_API_KEY || '').trim();
 const ALLOW_TEST_GIFT = process.env.ALLOW_TEST_GIFT !== 'false';
+// Gift catalog / bindings / goal are saved here (use a Railway volume and set DATA_DIR to keep them across deploys)
+const DATA_DIR = process.env.DATA_DIR ? path.resolve(process.env.DATA_DIR) : path.join(__dirname, 'data');
 const DIST_DIR = process.env.STATIC_DIR ? path.resolve(process.env.STATIC_DIR) : path.join(__dirname, 'dist');
 
 let distRefresh = process.env.STATIC_DIR ? 'skipped' : 'running';
@@ -121,20 +125,21 @@ function activityMessage(cleared) {
   return { type: 'activity_log', entries: activity.list(), settings: activity.settings, cleared: Boolean(cleared) };
 }
 activity.startSweeping();
-function logEvent(type, icon, viewer, text) { activity.add(type, icon, viewer, text + (simulated ? ' (test)' : ''), { simulated }); }
+function logEvent(type, icon, viewer, text, extra) { activity.add(type, icon, viewer, text + (simulated ? ' (test)' : ''), { simulated, ...(extra || {}) }); }
 
 // Live state messages go to the game pages; joins and boxes are also written to the log
 const live = createLiveState((msg) => {
   broadcast(msg);
-  if (msg.type === 'member') logEvent('member', '👋', msg.viewer, 'joined the stream');
-  else if (msg.type === 'event' && msg.code === 'spawn_ring_box') logEvent('like_box', '❤️', msg.viewer, 'reached 200 likes: ring box dropped');
-  else if (msg.type === 'event' && msg.code === 'spawn_random_box') logEvent('share_box', '🔗', msg.viewer, 'reached 5 shares: random box dropped');
+  if (msg.type === 'member') logEvent('member', '👋', msg.viewer, 'joined the stream', { avatar: msg.avatar });
+  else if (msg.type === 'event' && msg.code === 'spawn_ring_box') logEvent('like_box', '❤️', msg.viewer, 'reached 200 likes: ring box dropped', { avatar: msg.avatar });
+  else if (msg.type === 'event' && msg.code === 'spawn_random_box') logEvent('share_box', '🔗', msg.viewer, 'reached 5 shares: random box dropped', { avatar: msg.avatar });
 });
 
 wss.on('connection', (ws) => {
   ws.send(JSON.stringify({ type: 'status', tiktokConnected: link.state.connected, usernameConfigured: Boolean(USERNAME) }));
   ws.send(JSON.stringify(live.stats()));
   ws.send(JSON.stringify(activityMessage(false)));
+  ws.send(JSON.stringify(giftConfigMessage()));
 });
 
 app.get('/api/activity-log', (_req, res) => {
@@ -151,15 +156,73 @@ app.post('/api/activity-log/settings', (req, res) => {
   res.json({ ok: true, settings: activity.settings });
 });
 
-const GIFT_LABELS = {
-  rose: ['🌹', 'Rose'], gg: ['🎮', 'GG'], ice_cream: ['🍦', 'Ice Cream'], finger_heart: ['🫰', 'Finger Heart'], panda: ['🐼', 'Panda'],
-  gamepad: ['🕹️', 'Gamepad'], doughnut: ['🍩', 'Doughnut'], hat: ['🎩', 'Hat and Mustache'], confetti: ['🎉', 'Confetti'],
-  sunglasses: ['😎', 'Sunglasses'], rocket: ['🚀', 'Rocket'], galaxy: ['🌌', 'Galaxy'], heart_me: ['💀', 'Heart Me']
-};
-function logGift(effect) {
-  const label = GIFT_LABELS[effect.code] || ['🎁', effect.giftName || effect.code];
-  logEvent('gift', label[0], effect.viewer, 'sent ' + label[1] + (effect.quantity > 1 ? ' x' + effect.quantity : ''));
+// ---- Gift catalog, bindings and goal ------------------------------------------------------------------------------
+function giftConfigMessage() {
+  const snap = gifts.snapshot();
+  return {
+    type: 'gift_config',
+    catalog: snap.catalog,
+    goal: snap.goal,
+    effects: EFFECTS.map((e) => ({ id: e.id, group: e.group, label: e.label, timed: Boolean(e.timed) }))
+  };
 }
+const gifts = createGiftConfig({ file: path.join(DATA_DIR, 'gift-config.json'), onChange: () => broadcast(giftConfigMessage()) });
+
+function logGift(g) {
+  logEvent('gift', g.emoji || '🎁', g.viewer, 'sent ' + g.giftName + (g.quantity > 1 ? ' x' + g.quantity : '') + (g.effectLabel && g.effect !== 'none' ? ' → ' + g.effectLabel : ''), { avatar: g.avatar, image: g.giftImage });
+}
+
+// One gift from the stream (or a test): update the catalog, apply the bound effect, notify the pages, count the goal
+function dispatchGift(g) {
+  gifts.noteGift(g.code, g.giftName, g.giftImage, g.diamonds);
+  const entry = gifts.snapshot().catalog.find((c) => c.key === g.code) || {};
+  const effectId = gifts.effectFor(g.code);
+  const effect = getEffect(effectId) || getEffect('none');
+  const msg = {
+    ...g,
+    type: 'gift',
+    giftName: entry.name || g.giftName || g.code,
+    giftImage: g.giftImage || entry.image || null,
+    diamonds: g.diamonds || entry.diamonds || null,
+    emoji: entry.emoji || null,
+    effect: effect.id,
+    effectLabel: effect.label,
+    calls: resolveCalls(effect.id, g.quantity),
+    timed: Boolean(effect.timed),
+    chase: Boolean(effect.chase)
+  };
+  broadcast(msg);
+  logGift(msg);
+  const goal = gifts.addToGoal(g.code, g.quantity);
+  if (goal.justCompleted) broadcast({ type: 'goal_complete', goal: gifts.goalView() });
+}
+
+app.get('/api/gift-config', (_req, res) => {
+  res.set('Cache-Control', 'no-store').json({ ok: true, ...giftConfigMessage() });
+});
+// { key, effect } or { bindings: { key: effect, ... } }
+app.post('/api/gift-config', (req, res) => {
+  try {
+    const body = req.body || {};
+    const pairs = body.bindings && typeof body.bindings === 'object' ? Object.entries(body.bindings) : [[body.key, body.effect]];
+    for (const [key, effect] of pairs) gifts.setBinding(String(key), String(effect));
+    res.json({ ok: true, ...giftConfigMessage() });
+  } catch (err) {
+    res.status(400).json({ ok: false, error: err.message });
+  }
+});
+app.get('/api/gift-goal', (_req, res) => res.set('Cache-Control', 'no-store').json({ ok: true, goal: gifts.goalView() }));
+// { giftKey, target } starts a goal, { reset: true } removes it
+app.post('/api/gift-goal', (req, res) => {
+  try {
+    const body = req.body || {};
+    if (body.reset) gifts.clearGoal();
+    else gifts.setGoal(String(body.giftKey), body.target);
+    res.json({ ok: true, goal: gifts.goalView() });
+  } catch (err) {
+    res.status(400).json({ ok: false, error: err.message });
+  }
+});
 
 // type: member | like | likes200 | share | shares5 | heart_me | reset   (e.g. /api/test-event?type=likes200)
 app.all('/api/test-event', (req, res) => {
@@ -167,14 +230,15 @@ app.all('/api/test-event', (req, res) => {
   const type = String(req.query.type || req.body?.type || '').toLowerCase();
   const viewer = String(req.query.viewer || req.body?.viewer || 'TestViewer').slice(0, 40);
   const id = 'test-' + viewer;
+  const avatar = safeUrl(String(req.query.avatar || '')) || null;
   simulated = true;
   try {
-  if (type === 'member') live.member(viewer);
-  else if (type === 'like') live.like(id, viewer, Number(req.query.count || 1));
-  else if (type === 'likes200') live.like(id, viewer, 200);
-  else if (type === 'share') live.share(viewer);
-  else if (type === 'shares5') for (let i = 0; i < 5; i++) live.share(viewer);
-  else if (type === 'heart_me') { const g = { type: 'gift', code: 'heart_me', quantity: 1, viewer, giftName: 'Heart Me', timestamp: Date.now(), simulated: true }; broadcast(g); logGift(g); }
+  if (type === 'member') live.member(viewer, avatar);
+  else if (type === 'like') live.like(id, viewer, Number(req.query.count || 1), avatar);
+  else if (type === 'likes200') live.like(id, viewer, 200, avatar);
+  else if (type === 'share') live.share(viewer, avatar);
+  else if (type === 'shares5') for (let i = 0; i < 5; i++) live.share(viewer, avatar);
+  else if (type === 'heart_me') dispatchGift({ code: 'heart_me', quantity: 1, viewer, avatar, giftName: 'Heart Me', timestamp: Date.now(), simulated: true });
   else if (type === 'reset') live.reset();
   else return res.status(400).json({ ok: false, error: 'type must be member, like, likes200, share, shares5, heart_me or reset' });
   } finally { simulated = false; }
@@ -186,17 +250,17 @@ app.all('/api/test-gift', (req, res) => {
   const code = String(req.query.code || req.body?.code || 'rose').toLowerCase();
   const quantity = Math.max(1, Number(req.query.quantity || req.body?.quantity || 1) || 1);
   const viewer = String(req.query.viewer || req.body?.viewer || 'TestViewer').slice(0, 40);
-  const payload = { type: 'gift', code, quantity, viewer, giftName: code, timestamp: Date.now(), simulated: true };
-  broadcast(payload);
+  const known = gifts.snapshot().catalog.find((c) => c.key === code);
+  const payload = { code, quantity, viewer, avatar: safeUrl(String(req.query.avatar || '')) || null, giftName: known ? known.name : code, giftImage: known ? known.image : null, diamonds: known ? known.diamonds : null, timestamp: Date.now(), simulated: true };
   simulated = true;
-  try { logGift(payload); } finally { simulated = false; }
+  try { dispatchGift(payload); } finally { simulated = false; }
   res.json({ ok: true, sentToClients: wss.clients.size, payload });
 });
 
 const { createLink } = require('./tiktok-link');
 const who = (d) => {
   const u = d.user || d;
-  return { id: String(u.uniqueId || u.userId || u.nickname || 'viewer'), name: String(u.nickname || u.uniqueId || 'Viewer').slice(0, 40) };
+  return { id: String(u.uniqueId || u.userId || u.nickname || 'viewer'), name: String(u.nickname || u.uniqueId || 'Viewer').slice(0, 40), avatar: avatarOf(d) };
 };
 let wasConnected = false;
 let streamEndedNow = false;
@@ -238,13 +302,12 @@ const link = createLink({
       };
       if (effect) {
         console.log('[gift] ' + effect.viewer + ' -> ' + effect.code + ' x' + effect.quantity + ' (game pages: ' + wss.clients.size + ')');
-        broadcast(effect);
-        logGift(effect);
+        dispatchGift(effect);
       }
     },
-    member: (d) => live.member(who(d).name),
-    like: (d) => { const w = who(d); live.like(w.id, w.name, d.likeCount); },
-    share: (d) => live.share(who(d).name)
+    member: (d) => { const w = who(d); live.member(w.name, w.avatar); },
+    like: (d) => { const w = who(d); live.like(w.id, w.name, d.likeCount, w.avatar); },
+    share: (d) => { const w = who(d); live.share(w.name, w.avatar); }
   }
 });
 

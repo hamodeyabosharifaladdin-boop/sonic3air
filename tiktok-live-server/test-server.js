@@ -14,7 +14,17 @@ assert.strictEqual(noGroup().quantity, 1);
 const v2 = mapTikTokGiftToEffect({ giftId: 5655, giftDetails: { giftName: 'Rose', giftType: 1 }, user: { uniqueId: 'v2fan' }, repeatCount: 2, repeatEnd: false, groupId: 'g9' });
 assert.ok(v2 && v2.code === 'rose' && v2.quantity === 2 && v2.viewer === 'v2fan');
 assert.strictEqual(mapTikTokGiftToEffect({ giftDetails: { giftName: 'Galaxy', giftType: 2 }, user: { uniqueId: 'v2fan' }, repeatCount: 1 }).code, 'galaxy');
-assert.strictEqual(mapTikTokGiftToEffect({ giftName: 'RandomSticker', giftId: 99999, giftType: 0, repeatCount: 1, uniqueId: 'viewer1' }), null);
+const other = mapTikTokGiftToEffect({ giftName: 'RandomSticker', giftId: 99999, giftType: 0, repeatCount: 1, uniqueId: 'viewer1' });
+assert.ok(other && other.code === 'randomsticker' && other.builtin === false);
+assert.strictEqual(mapTikTokGiftToEffect({ giftType: 0, repeatCount: 1, uniqueId: 'nobody' }), null);
+// Avatar and gift image (v2 shape: Image.url is an array)
+const withImages = mapTikTokGiftToEffect({ giftId: 5655, giftDetails: { giftName: 'Rose', giftType: 2, diamondCount: 1, giftImage: { url: ['not-a-url', 'https://p.example/rose.png'] } }, user: { uniqueId: 'pic', profilePicture: { url: ['https://p.example/a.jpg'] } }, repeatCount: 1 });
+assert.strictEqual(withImages.giftImage, 'https://p.example/rose.png');
+assert.strictEqual(withImages.avatar, 'https://p.example/a.jpg');
+assert.strictEqual(withImages.diamonds, 1);
+const { avatarOf } = require('./gift-mapper');
+assert.strictEqual(avatarOf({ user: { profilePictureUrl: 'https://p.example/b.jpg' } }), 'https://p.example/b.jpg');
+assert.strictEqual(avatarOf({ user: { profilePicture: { url: ['javascript:alert(1)'] } } }), null);
 console.log('All gift-mapper tests passed!');
 
 // Heart Me gift and live interaction state
@@ -35,7 +45,9 @@ assert.strictEqual(out.filter((m) => m.code === 'spawn_ring_box').length, 3);
 ['d', 'e', 'f'].forEach((id) => live.like(id, id, 1));
 const top = live.stats().topLikers;
 assert.strictEqual(top.length, 4);
-assert.deepStrictEqual(top[0], { name: 'Cy', count: 405 });
+assert.deepStrictEqual(top[0], { name: 'Cy', count: 405, avatar: null });
+live.like('c', 'Cy', 1, 'https://p.example/cy.jpg');
+assert.strictEqual(live.stats().topLikers[0].avatar, 'https://p.example/cy.jpg');
 for (let i = 0; i < 4; i++) live.share('S' + i);
 assert.ok(!out.some((m) => m.code === 'spawn_random_box'));
 live.share('S4');
