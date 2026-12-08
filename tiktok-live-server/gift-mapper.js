@@ -43,6 +43,21 @@ function newRepeats(data, count) {
   return added;
 }
 
+// First usable http(s) URL of a TikTok image object ({ url: [...] } in v2, { urlList: [...] } in v1) or a plain string
+function imageUrl(img) {
+  if (!img) return null;
+  if (typeof img === 'string') return /^https?:\/\//i.test(img) ? img : null;
+  const list = img.url || img.urlList || img.urls || [];
+  const first = (Array.isArray(list) ? list : [list]).find((u) => typeof u === 'string' && /^https?:\/\//i.test(u));
+  return first || null;
+}
+
+// Viewer avatar from a gift / like / member / share event
+function avatarOf(data) {
+  const u = (data && (data.user || data)) || {};
+  return imageUrl(u.profilePicture) || imageUrl(u.profilePictureUrl) || imageUrl(u.profilePictureMedium) || imageUrl(u.avatarThumb) || imageUrl(data && data.profilePictureUrl) || null;
+}
+
 function mapTikTokGiftToEffect(data) {
   if (!data || typeof data !== 'object') return null;
   // v2 puts details in giftDetails and the sender in user; v1 had them flat. Accept both.
@@ -54,14 +69,16 @@ function mapTikTokGiftToEffect(data) {
   const count = Math.max(1, Number(data.repeatCount || 1) || 1);
   const viewer = String(sender.uniqueId || data.uniqueId || sender.nickname || data.nickname || 'Viewer').slice(0, 40);
   const key = lowerName.replace(/[^a-z0-9]+/g, ' ').trim();
-  const code = GIFT_NAMES.get(key) || (giftId === 5655 ? 'rose' : null);
-  if (!code) {
-    console.log('[gift] Unmapped gift: "' + rawName + '" (id ' + giftId + ')');
-    return null;
-  }
+  const builtin = GIFT_NAMES.get(key) || (giftId === 5655 ? 'rose' : null);
+  // Gifts that are not built in still go through (catalog + notification); they get a key of their own
+  const code = builtin || key.replace(/ +/g, '_').slice(0, 40) || (giftId ? 'gift_' + giftId : null);
+  if (!code) return null;
+  const isBuiltin = Boolean(builtin);
   const giftType = details.giftType ?? data.giftType ?? data.extendedGiftInfo?.type;
   const quantity = giftType === 1 ? newRepeats(data, count) : count;
   if (!quantity) return null;
-  return { type: 'gift', code, quantity, viewer, giftName: rawName || code, giftId, timestamp: Date.now() };
+  const giftImage = imageUrl(details.giftImage) || imageUrl(details.icon) || imageUrl(data.giftPictureUrl) || imageUrl(data.extendedGiftInfo && data.extendedGiftInfo.image) || null;
+  const diamonds = Number(details.diamondCount || data.diamondCount || data.extendedGiftInfo?.diamond_count || 0) || null;
+  return { type: 'gift', code, builtin: isBuiltin, quantity, viewer, avatar: avatarOf(data), giftName: rawName || code, giftImage, diamonds, giftId, timestamp: Date.now() };
 }
-module.exports = { mapTikTokGiftToEffect };
+module.exports = { mapTikTokGiftToEffect, avatarOf, imageUrl };

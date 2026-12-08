@@ -24,6 +24,8 @@ function createActivityLog(opts = {}) {
       prune();
       const entry = { id: now().toString(36) + '-' + (++seq), type, icon, viewer: String(viewer || ''), text: String(text || ''), timestamp: new Date(now()).toISOString() };
       if (extra && extra.simulated) entry.simulated = true;
+      if (extra && extra.avatar) entry.avatar = extra.avatar;
+      if (extra && extra.image) entry.image = extra.image;
       entries.push(entry);
       if (entries.length > maxEntries) entries.shift();
       onChange({ cleared: false });

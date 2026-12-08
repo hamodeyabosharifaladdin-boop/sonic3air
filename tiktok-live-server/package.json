@@ -5,7 +5,7 @@
   "main": "server.js",
   "scripts": {
     "start": "node server.js",
-    "test": "node test-server.js && node test-link.js && node test-activity.js",
+    "test": "node test-server.js && node test-link.js && node test-activity.js && node test-gift-config.js",
     "postinstall": "node fetch-dist.js"
   },
   "engines": {
