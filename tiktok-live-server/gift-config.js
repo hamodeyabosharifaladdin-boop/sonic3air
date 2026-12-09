@@ -9,6 +9,10 @@ function safeUrl(u) {
   return typeof u === 'string' && /^https?:\/\//i.test(u) ? u.slice(0, 600) : null;
 }
 
+function safeLocal(p) {
+  return typeof p === 'string' && /^\/gift-images\/[a-z0-9_.-]+$/i.test(p) ? p : null;
+}
+
 function slug(name) {
   return String(name || '').toLowerCase().replace(/[^a-z0-9؀-ۿ]+/g, '_').replace(/^_+|_+$/g, '').slice(0, 40);
 }
@@ -28,7 +32,7 @@ function createGiftConfig(opts = {}) {
     try {
       const saved = JSON.parse(fs.readFileSync(file, 'utf8'));
       for (const [key, item] of Object.entries(saved.catalog || {})) {
-        catalog[key] = { ...(catalog[key] || { builtin: false, emoji: null }), key, name: String(item.name || key).slice(0, 60), image: safeUrl(item.image), diamonds: Number.isFinite(item.diamonds) ? item.diamonds : null };
+        catalog[key] = { ...(catalog[key] || { builtin: false, emoji: null }), key, name: String(item.name || key).slice(0, 60), image: safeUrl(item.image), local: safeLocal(item.local), diamonds: Number.isFinite(item.diamonds) ? item.diamonds : null };
       }
       for (const [key, effect] of Object.entries(saved.bindings || {})) if (catalog[key] && hasEffect(effect)) bindings[key] = effect;
       if (saved.goal && catalog[saved.goal.giftKey]) goal = { giftKey: saved.goal.giftKey, target: saved.goal.target, progress: saved.goal.progress || 0, completed: Boolean(saved.goal.completed) };
@@ -69,6 +73,13 @@ function createGiftConfig(opts = {}) {
       if (name && !current.builtin && current.name !== name) { current.name = String(name).slice(0, 60); changed = true; }
       if (changed) { save(); onChange(); }
       return changed;
+    },
+    // Local copy of the gift picture (see image-cache.js)
+    setLocal(key, localPath) {
+      const p = safeLocal(localPath);
+      if (!catalog[key] || !p || catalog[key].local === p) return false;
+      catalog[key].local = p;
+      save(); onChange(); return true;
     },
     effectFor(key) { return bindings[key] || 'none'; },
     setBinding(key, effectId) {
@@ -111,4 +122,4 @@ function createGiftConfig(opts = {}) {
   return api;
 }
 
-module.exports = { createGiftConfig, safeUrl, slug };
+module.exports = { createGiftConfig, safeUrl, safeLocal, slug };

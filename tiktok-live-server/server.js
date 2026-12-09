@@ -11,6 +11,8 @@ const { EFFECTS, resolveCalls, getEffect } = require('./effects');
 const { refreshDist } = require('./fetch-dist');
 const { createLiveState } = require('./live-state');
 const { createActivityLog } = require('./activity-log');
+const icons = require('./icons');
+const { createImageCache } = require('./image-cache');
 
 const PORT = Number(process.env.PORT || 3000);
 // Accepts "name", "@name" or a profile link, and drops spaces, quotes and invisible direction marks
@@ -54,6 +56,12 @@ function setNoStore(res, filePath) {
 const app = express();
 app.use(express.json());
 express.static.mime.define({ 'application/wasm': ['wasm'] });
+
+// Pixel-art icons and cached gift pictures (before the static files)
+app.get('/assets/icons/:group/:name.svg', icons.handler);
+app.get('/assets/icons.json', (_req, res) => res.json({ ok: true, icons: icons.list() }));
+const imageCache = createImageCache({ dir: path.join(DATA_DIR, 'gift-images') });
+app.use('/gift-images', express.static(imageCache.dir, { maxAge: '1d', fallthrough: false }));
 
 if (fs.existsSync(DIST_DIR)) {
   app.use(express.static(DIST_DIR, {
@@ -175,6 +183,7 @@ function logGift(g) {
 // One gift from the stream (or a test): update the catalog, apply the bound effect, notify the pages, count the goal
 function dispatchGift(g) {
   gifts.noteGift(g.code, g.giftName, g.giftImage, g.diamonds);
+  if (g.giftImage) imageCache.store(g.code, g.giftImage).then((local) => { if (local) gifts.setLocal(g.code, local); }).catch(() => {});
   const entry = gifts.snapshot().catalog.find((c) => c.key === g.code) || {};
   const effectId = gifts.effectFor(g.code);
   const effect = getEffect(effectId) || getEffect('none');
