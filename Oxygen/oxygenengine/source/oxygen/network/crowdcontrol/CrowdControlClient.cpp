@@ -307,11 +307,17 @@ namespace tiktokgifts
 		// Super transformation needs more than RAM flags, so rocket uses the invincibility fallback
 		else if (code == "rocket")		{ addRings(emu, 50 * count); startInvincibility(emu); }
 		else if (code == "galaxy")		{ addRings(emu, 999); addLives(emu, 5 * count); giveShield(emu, 0x20, 0x0196c2); startInvincibility(emu); startSpeedShoes(emu); }
+		// Building blocks for effects bound to gifts from the web page (gift -> effect mapping)
+		else if (code == "rings_100")		{ addRings(emu, 100 * count); }
+		else if (code == "rings_999")		{ addRings(emu, 999); }
+		else if (code == "invincibility")	{ startInvincibility(emu); }
+		else if (code == "shield_fire")		{ giveShield(emu, 0x10, 0x0195a6); }
+		else if (code == "shield_bubble")	{ giveShield(emu, 0x40, 0x0198be); }
 		// Interactive live events (not gifts)
 		else if (code == "spawn_ring_box")		{ spawnBox(0x03, "Likes"); }
 		else if (code == "spawn_random_box")	{ spawnBox(randomBoxType(emu), "Shares"); }
 		else if (code == "exe_chase")			{ sChaseFrames = TIMED_FRAMES; sNextTrapIn = 0; sLastFrameCounter = emu.readMemory16(0xfffffe04); }
-		else							{ return false; }
+		else								{ return false; }
 		return true;
 	}
 }
