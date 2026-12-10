@@ -13,6 +13,7 @@ const { createLiveState } = require('./live-state');
 const { createActivityLog } = require('./activity-log');
 const icons = require('./icons');
 const { createImageCache } = require('./image-cache');
+const { createInteractions, createSeen } = require('./interactions');
 
 const PORT = Number(process.env.PORT || 3000);
 // Accepts "name", "@name" or a profile link, and drops spaces, quotes and invisible direction marks
@@ -56,6 +57,17 @@ function setNoStore(res, filePath) {
 const app = express();
 app.use(express.json());
 express.static.mime.define({ 'application/wasm': ['wasm'] });
+
+// "Games & Mods" page script, served with the server code and added to the game page after the bridge
+app.get('/tiktok-mods.js', (_req, res) => res.sendFile(path.join(__dirname, 'web', 'tiktok-mods.js'), { cacheControl: false, headers: { 'Cache-Control': 'no-store' } }));
+function sendGamePage(res) {
+  let html;
+  try { html = fs.readFileSync(path.join(DIST_DIR, 'sonic3air_web.html'), 'utf8'); } catch (_err) { return res.status(404).send('sonic3air_web.html not found. Run build first.'); }
+  const tag = '<script src="tiktok-mods.js"></script>';
+  if (!html.includes('tiktok-mods.js')) html = html.includes('</body>') ? html.replace('</body>', () => tag + '\n</body>') : html + '\n' + tag + '\n';
+  return res.set('Cache-Control', 'no-store').type('html').send(html);
+}
+app.get('/sonic3air_web.html', (_req, res) => sendGamePage(res));
 
 // Pixel-art icons and cached gift pictures (before the static files)
 app.get('/assets/icons/:group/:name.svg', icons.handler);
@@ -106,11 +118,7 @@ app.get('/play', (_req, res) => {
   if (distRefresh === 'running' && !fs.existsSync(path.join(DIST_DIR, 'sonic3air_web.html'))) {
     return res.status(503).set('Retry-After', '15').send('Game files are being downloaded, please reload in a minute.');
   }
-  const gameHtml = path.join(DIST_DIR, 'sonic3air_web.html');
-  if (fs.existsSync(gameHtml)) {
-    return res.sendFile(gameHtml, { cacheControl: false, headers: { 'Cache-Control': 'no-store' } });
-  }
-  return res.status(404).send('sonic3air_web.html not found. Run build first.');
+  return sendGamePage(res);
 });
 
 const server = http.createServer(app);
@@ -148,6 +156,7 @@ wss.on('connection', (ws) => {
   ws.send(JSON.stringify(live.stats()));
   ws.send(JSON.stringify(activityMessage(false)));
   ws.send(JSON.stringify(giftConfigMessage()));
+  ws.send(JSON.stringify(interactionsMessage()));
 });
 
 app.get('/api/activity-log', (_req, res) => {
@@ -169,12 +178,56 @@ function giftConfigMessage() {
   const snap = gifts.snapshot();
   return {
     type: 'gift_config',
-    catalog: snap.catalog,
+    catalog: snap.catalog.map((c) => ({ ...c, giftId: interactions.giftId(c.key) })),
     goal: snap.goal,
     effects: EFFECTS.map((e) => ({ id: e.id, group: e.group, label: e.label, timed: Boolean(e.timed) }))
   };
 }
 const gifts = createGiftConfig({ file: path.join(DATA_DIR, 'gift-config.json'), onChange: () => broadcast(giftConfigMessage()) });
+
+// ---- Interaction rules and the Games & Mods library -----------------------------------------------------------------
+const interactions = createInteractions({ file: path.join(DATA_DIR, 'interactions.json'), modsDir: path.join(DATA_DIR, 'mods'), onChange: () => broadcast(interactionsMessage()) });
+const seenMessage = createSeen();
+function interactionsMessage() { return { type: 'interactions', ...interactions.view() }; }
+// Comment and like rules (gift rules travel inside the gift message itself)
+function announce(fired, viewer, avatar) {
+  for (const f of fired) {
+    broadcast({ ...f, type: 'rule_fired', viewer, avatar: avatar || null, timestamp: Date.now() });
+    logEvent('rule', '🎁', viewer, '⚡ ' + (f.alert || f.label), { avatar });
+  }
+}
+app.get('/api/interactions', (_req, res) => res.set('Cache-Control', 'no-store').json({ ok: true, ...interactionsMessage() }));
+function interactionRoute(url, action) {
+  app.post(url, (req, res) => {
+    try {
+      const extra = action(req.body || {});
+      res.json({ ok: true, ...extra, ...interactionsMessage() });
+    } catch (err) {
+      res.status(400).json({ ok: false, error: err.message });
+    }
+  });
+}
+interactionRoute('/api/interactions/rule', (b) => interactions.saveRule(b));
+interactionRoute('/api/interactions/rule/delete', (b) => interactions.deleteRule(String(b.id)));
+interactionRoute('/api/interactions/mod', (b) => interactions.setMod(String(b.id), b.enabled === true));
+interactionRoute('/api/interactions/restore', (b) => ({ restored: interactions.restore(b) }));
+// Test only: { id } runs a library entry or rule, { comment } says a keyword, { likes } adds likes to the test counter
+app.post('/api/interactions/test', (req, res) => {
+  if (!ALLOW_TEST_GIFT) return res.status(403).json({ ok: false, error: 'Test endpoint disabled' });
+  const b = req.body || {};
+  simulated = true;
+  try {
+    let fired;
+    if (b.id) fired = interactions.preview(String(b.id));
+    else if (b.comment) fired = interactions.comment(String(b.comment), true);
+    else if (b.likes) fired = interactions.likes(Number(b.likes), true);
+    else return res.status(400).json({ ok: false, error: 'send id, comment or likes' });
+    announce(fired, 'TestViewer', null);
+    res.json({ ok: true, simulated: true, fired: fired.length, sentToClients: wss.clients.size });
+  } catch (err) {
+    res.status(400).json({ ok: false, error: err.message });
+  } finally { simulated = false; }
+});
 
 function logGift(g) {
   logEvent('gift', g.emoji || '🎁', g.viewer, 'sent ' + g.giftName + (g.quantity > 1 ? ' x' + g.quantity : '') + (g.effectLabel && g.effect !== 'none' ? ' → ' + g.effectLabel : ''), { avatar: g.avatar, image: g.giftImage });
@@ -182,11 +235,14 @@ function logGift(g) {
 
 // One gift from the stream (or a test): update the catalog, apply the bound effect, notify the pages, count the goal
 function dispatchGift(g) {
-  gifts.noteGift(g.code, g.giftName, g.giftImage, g.diamonds);
+  // Only the real stream adds new gifts to the catalog; a test never invents one
+  if (!g.simulated || gifts.snapshot().catalog.some((c) => c.key === g.code)) gifts.noteGift(g.code, g.giftName, g.giftImage, g.diamonds);
+  if (!g.simulated && interactions.noteGiftId(g.code, g.giftId)) broadcast(giftConfigMessage());
   if (g.giftImage) imageCache.store(g.code, g.giftImage).then((local) => { if (local) gifts.setLocal(g.code, local); }).catch(() => {});
   const entry = gifts.snapshot().catalog.find((c) => c.key === g.code) || {};
   const effectId = gifts.effectFor(g.code);
   const effect = getEffect(effectId) || getEffect('none');
+  const rule = interactions.gift(g.code, g.quantity, g.simulated); // a rule replaces the default binding
   const msg = {
     ...g,
     type: 'gift',
@@ -200,6 +256,7 @@ function dispatchGift(g) {
     timed: Boolean(effect.timed),
     chase: Boolean(effect.chase)
   };
+  if (rule) Object.assign(msg, { effect: 'rule', effectLabel: rule.alert || rule.label, calls: rule.calls, timed: rule.timed, chase: rule.chase });
   broadcast(msg);
   logGift(msg);
   const goal = gifts.addToGoal(g.code, g.quantity);
@@ -243,8 +300,11 @@ app.all('/api/test-event', (req, res) => {
   simulated = true;
   try {
   if (type === 'member') live.member(viewer, avatar);
-  else if (type === 'like') live.like(id, viewer, Number(req.query.count || 1), avatar);
-  else if (type === 'likes200') live.like(id, viewer, 200, avatar);
+  else if (type === 'like' || type === 'likes200') {
+    const count = type === 'like' ? Number(req.query.count || 1) : 200;
+    live.like(id, viewer, count, avatar);
+    announce(interactions.likes(count, true), viewer, avatar);
+  }
   else if (type === 'share') live.share(viewer, avatar);
   else if (type === 'shares5') for (let i = 0; i < 5; i++) live.share(viewer, avatar);
   else if (type === 'heart_me') dispatchGift({ code: 'heart_me', quantity: 1, viewer, avatar, giftName: 'Heart Me', timestamp: Date.now(), simulated: true });
@@ -269,7 +329,7 @@ app.all('/api/test-gift', (req, res) => {
 const { createLink } = require('./tiktok-link');
 const who = (d) => {
   const u = d.user || d;
-  return { id: String(u.uniqueId || u.userId || u.nickname || 'viewer'), name: String(u.nickname || u.uniqueId || 'Viewer').slice(0, 40), avatar: avatarOf(d) };
+  return { id: String(u.uniqueId || u.displayId || u.userId || u.id || u.nickname || 'viewer'), name: String(u.nickname || u.uniqueId || u.displayId || 'Viewer').slice(0, 40), avatar: avatarOf(d) };
 };
 let wasConnected = false;
 let streamEndedNow = false;
@@ -302,9 +362,10 @@ const link = createLink({
       if (!activity.onStreamEnd()) activity.add('stream', '🔴', '', 'Stream ended');
     },
     gift: (data) => {
+      if (seenMessage(data.common?.msgId)) return;
       const effect = mapTikTokGiftToEffect(data);
       lastGift = {
-        name: data.giftDetails?.giftName || data.giftName || data.extendedGiftInfo?.name || null,
+        name: data.gift?.name || data.giftDetails?.giftName || data.giftName || data.extendedGiftInfo?.name || null,
         id: data.giftId || null,
         code: effect ? effect.code : null,
         at: new Date().toISOString()
@@ -315,7 +376,18 @@ const link = createLink({
       }
     },
     member: (d) => { const w = who(d); live.member(w.name, w.avatar); },
-    like: (d) => { const w = who(d); live.like(w.id, w.name, d.likeCount, w.avatar); },
+    like: (d) => {
+      if (seenMessage(d.common?.msgId)) return;
+      const w = who(d);
+      const count = d.likeCount || d.count; // 2.5 protocol: "count"
+      live.like(w.id, w.name, count, w.avatar);
+      announce(interactions.likes(count, false), w.name, w.avatar);
+    },
+    chat: (d) => {
+      if (seenMessage(d.common?.msgId)) return;
+      const w = who(d);
+      announce(interactions.comment(d.content || d.comment, false), w.name, w.avatar);
+    },
     share: (d) => { const w = who(d); live.share(w.name, w.avatar); }
   }
 });

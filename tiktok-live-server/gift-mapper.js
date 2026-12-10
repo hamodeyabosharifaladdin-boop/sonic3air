@@ -32,10 +32,11 @@ function newRepeats(data, count) {
     if (now - streak.seen > STREAK_TIMEOUT_MS) streaks.delete(key);
   }
   const sender = data.user || {};
-  const key = [sender.uniqueId || data.uniqueId || sender.userId || data.userId, data.giftId || data.giftName, data.groupId || ''].join('|');
+  const groupId = data.groupId && data.groupId !== '0' ? data.groupId : '';
+  const key = [sender.uniqueId || sender.displayId || data.uniqueId || sender.userId || sender.id || data.userId, data.giftId || data.giftName, groupId].join('|');
   let streak = streaks.get(key);
   // Without a groupId, a lower count or a finished entry means a new streak has started
-  if (!streak || (!data.groupId && (streak.ended || count < streak.count))) {
+  if (!streak || (!groupId && (streak.ended || count < streak.count))) {
     streak = { count: 0 };
   }
   const added = Math.max(0, count - streak.count);
@@ -60,14 +61,16 @@ function avatarOf(data) {
 
 function mapTikTokGiftToEffect(data) {
   if (!data || typeof data !== 'object') return null;
-  // v2 puts details in giftDetails and the sender in user; v1 had them flat. Accept both.
-  const details = data.giftDetails || {};
+  // tiktok-live-connector 2.5 sends the protocol message as is (data.gift, user.displayId); older shapes had
+  // giftDetails or flat fields. Accept all of them.
+  const gift = data.gift || {};
+  const details = data.giftDetails || { giftName: gift.name, giftType: gift.type || undefined, diamondCount: gift.diamondCount, giftImage: gift.image, icon: gift.icon };
   const sender = data.user || {};
   const rawName = String(details.giftName || data.giftName || data.extendedGiftInfo?.name || '').trim();
   const lowerName = rawName.toLowerCase();
   const giftId = Number(data.giftId || 0);
   const count = Math.max(1, Number(data.repeatCount || 1) || 1);
-  const viewer = String(sender.uniqueId || data.uniqueId || sender.nickname || data.nickname || 'Viewer').slice(0, 40);
+  const viewer = String(sender.uniqueId || sender.displayId || data.uniqueId || sender.nickname || data.nickname || 'Viewer').slice(0, 40);
   const key = lowerName.replace(/[^a-z0-9]+/g, ' ').trim();
   const builtin = GIFT_NAMES.get(key) || (giftId === 5655 ? 'rose' : null);
   // Gifts that are not built in still go through (catalog + notification); they get a key of their own

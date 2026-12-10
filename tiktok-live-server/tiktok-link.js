@@ -143,6 +143,7 @@ function createLink(opts) {
     guard(WebcastEvent.MEMBER, handlers.member);
     guard(WebcastEvent.LIKE, handlers.like);
     guard(WebcastEvent.SHARE, handlers.share);
+    guard(WebcastEvent.CHAT, handlers.chat);
     client.on(WebcastEvent.STREAM_END, () => {
       if (gen !== generation) return;
       try { if (handlers.streamEnd) handlers.streamEnd(); } catch (err) { log('[tiktok] streamEnd handler failed: ' + describeError(err)); }
